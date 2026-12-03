@@ -80,7 +80,7 @@ const expanded = new Set();
 let boardFilter = 'all';
 let boardPosts = [];
 let lastSwarmId = null;
-const conversationId = window.sidecar?.conversationId || new URLSearchParams(location.search).get('conversationId') || '';
+const getConversationId = () => window.sidecar?.conversationId || new URLSearchParams(location.search).get('conversationId') || '';
 let workspaceUris = [];
 async function updateWorkspaces() {
   try { const result = await window.sidecar?.getWorkspaceUris?.(); if (Array.isArray(result)) workspaceUris = result; } catch {}
@@ -114,7 +114,7 @@ $('filterAll').onclick = () => { boardFilter = 'all'; renderBoard(); };
 $('filterReports').onclick = () => { boardFilter = 'reports'; renderBoard(); };
 async function load() {
   try {
-    const params = new URLSearchParams({ conversationId, workspaces: JSON.stringify(workspaceUris) });
+    const params = new URLSearchParams({ conversationId: getConversationId(), workspaces: JSON.stringify(workspaceUris) });
     const fetchStatus = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
     const r = await fetchStatus('/api/status?' + params);
     const d = await r.json();

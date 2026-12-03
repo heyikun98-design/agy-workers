@@ -137,7 +137,9 @@ const ago = (ms) => {
   return Math.floor(s/86400) + 'd ago';
 };
 
-const conversationId = window.sidecar?.conversationId || new URLSearchParams(location.search).get('conversationId') || '';
+function getConversationId() {
+  return window.sidecar?.conversationId || new URLSearchParams(location.search).get('conversationId') || '';
+}
 let workspaceUris = [];
 let currentSwarmId = null;
 const expanded = new Set();
@@ -180,6 +182,7 @@ $('filterReports').onclick = () => { boardFilter = 'reports'; renderBoard(); };
 
 async function load() {
   try {
+    const conversationId = getConversationId();
     const query = new URLSearchParams({ conversationId, workspaces: JSON.stringify(workspaceUris) });
     const r = await (window.sidecar?.fetch ? window.sidecar.fetch(`/api/status?${query}`) : fetch(`/api/status?${query}`));
     const d = await r.json();

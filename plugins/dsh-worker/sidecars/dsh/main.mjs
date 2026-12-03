@@ -70,8 +70,19 @@ function ownedSwarms(conversationId, appDataDirs) {
         const raw = readFileSync(file, 'utf8');
         const found = new Set();
         for (const line of raw.split('\n')) {
-          let text = line; try { text = JSON.stringify(JSON.parse(line)); } catch {}
-          for (const m of text.matchAll(/(?:\bswarm\s+init\b[^\n]*?--swarm\s+|\binit\s+--swarm\s+|Initialized\s+(?:Codex|DSH)\s+swarm:\s*)([a-zA-Z0-9_-]+)/gi)) found.add(m[1]);
+          let entry;
+          try { entry = JSON.parse(line); } catch { continue; }
+          if (entry?.type !== 'PLANNER_RESPONSE' || !Array.isArray(entry.tool_calls)) continue;
+          for (const toolCall of entry.tool_calls) {
+            if (toolCall?.name !== 'run_command') continue;
+            let args = toolCall.args;
+            if (typeof args === 'string') {
+              try { args = JSON.parse(args); } catch { continue; }
+            }
+            const commandLine = args?.CommandLine;
+            if (typeof commandLine !== 'string' || !/\bdsh-dispatch\b|\bswarm\s+init\b/i.test(commandLine)) continue;
+            for (const m of commandLine.matchAll(/--swarm(?:=|\s+)["']?([a-zA-Z0-9_-]+)/g)) found.add(m[1]);
+          }
         }
         cached = { key, found }; transcriptCache.set(file, cached);
       }

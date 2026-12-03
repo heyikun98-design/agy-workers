@@ -99,40 +99,60 @@ function appDataDefaults() {
   return [...new Set(dirs)];
 }
 function transcriptEvidence(conversationId, dirs = appDataDefaults()) {
-  const ownedSwarmIds = new Set(), rawWorkerTitles = new Set(), rawWorkers = []; let updatedAt = 0;
-  if (!/^[\w-]+$/.test(conversationId)) return { ownedSwarmIds, rawWorkerTitles, rawWorkers, updatedAt };
+  const ownedSwarmIds = new Set(), rawWorkerTitles = new Set();
+  if (!/^[\w-]+$/.test(conversationId)) return { ownedSwarmIds, rawWorkerTitles };
   for (const dir of dirs) {
     const file=join(dir,'brain',conversationId,'.system_generated','logs','transcript.jsonl');
     try {
       const st=statSync(file), key=`${st.mtimeMs}:${st.size}`; let entry=transcriptCache.get(file);
       if (!entry || entry.key!==key) {
         const raw=readFileSync(file,'utf8');
-        const texts=[];
-        const visit = (v, depth = 0) => {
-          if (typeof v === 'string') {
-            if (depth < 20 && /^["{]/.test(v.trimStart())) {
-              try { const decoded = JSON.parse(v); if (decoded !== v) { visit(decoded, depth + 1); return; } } catch {}
+        const ids=new Set(), titles=new Set();
+        const isCodexCommand = (commandLine) => {
+          const segments = commandLine.split(/(?:&&|\|\||[;|\n])/);
+          return segments.some(segment => {
+            const tokens = segment.trim().match(/(?:"[^"]*"|'[^']*'|\S+)/g) || [];
+            const unquote = token => token.replace(/^(?:"([\s\S]*)"|'([\s\S]*)')$/, (_, doubleQuoted, singleQuoted) => doubleQuoted ?? singleQuoted);
+            let index = 0;
+            while (index < tokens.length && (/^[A-Za-z_][\w]*=/.test(tokens[index]) || tokens[index] === 'env')) index++;
+            if (index >= tokens.length) return false;
+            const executable = unquote(tokens[index]).split(/[\\/]/).at(-1);
+            if (/^codex(?:-dispatch(?:\.mjs)?)?$/.test(executable)) return true;
+            if (/^(?:node|nodejs)$/.test(executable)) {
+              return tokens.slice(index + 1).some(token => /(?:^|[\\/])codex-dispatch\.mjs$/.test(unquote(token)));
             }
-            texts.push(v);
-          } else if (Array.isArray(v)) v.forEach(item => visit(item, depth + 1));
-          else if (v && typeof v === 'object') Object.values(v).forEach(item => visit(item, depth + 1));
+            if (executable === 'npx' || executable === 'bunx') return /^codex(?:-dispatch)?$/.test(unquote(tokens[index + 1] || ''));
+            return false;
+          });
         };
-        for (const line of raw.split('\n')) { try { visit(JSON.parse(line)); } catch { texts.push(line); } }
-        const text=texts.join('\n'); const ids=new Set(), titles=new Set(), workers=[];
-        for (const m of text.matchAll(/(?:swarm\s+init[^\r\n]*?--swarm\s+|init\s+--swarm\s+|Initialized\s+(?:Codex|DSH)\s+swarm:\s*)([\w-]+)/g)) ids.add(m[1]);
-        for (const m of text.matchAll(/Codex Worker \[(luna|terra|sol)\]:[ \t]*([^\r\n]+)/g)) {
-          const title = m[2].split(/\\+(?:n|r|012)/, 1)[0].trim().slice(0,140);
-          if (title) { titles.add(title); workers.push({ profile: m[1], title }); }
+        for (const line of raw.split('\n')) {
+          let row;
+          try { row=JSON.parse(line); } catch { continue; }
+          if (row?.type !== 'PLANNER_RESPONSE' || !Array.isArray(row.tool_calls)) continue;
+          for (const call of row.tool_calls) {
+            if (call?.name !== 'run_command') continue;
+            let args=call.args;
+            if (typeof args === 'string') { try { args=JSON.parse(args); } catch { continue; } }
+            const commandLine=args?.CommandLine;
+            if (typeof commandLine !== 'string') continue;
+            if (/\bswarm\s+init\b/.test(commandLine)) {
+              const swarmId=commandLine.match(/(?:^|\s)--swarm\s+([\w-]+)/)?.[1];
+              if (swarmId) ids.add(swarmId);
+            }
+            if (!isCodexCommand(commandLine)) continue;
+            for (const match of commandLine.matchAll(/Codex Worker \[([\w-]+)\]:[ \t]*([^\r\n]+)/g)) {
+              const title=match[2].split(/\\+(?:n|r|012)/,1)[0].trim().slice(0,140);
+              if (title && !/用短标题替换此行末尾|替换此行末尾/.test(title)) titles.add(title);
+            }
+          }
         }
-        entry={key, ids, titles, workers}; transcriptCache.set(file,entry);
+        entry={key, ids, titles}; transcriptCache.set(file,entry);
       }
       for (const id of entry.ids) ownedSwarmIds.add(id);
       for (const title of entry.titles) rawWorkerTitles.add(title);
-      for (const w of entry.workers) rawWorkers.push({ ...w, finishedAt: st.mtimeMs });
-      updatedAt=Math.max(updatedAt,st.mtimeMs);
     } catch {}
   }
-  return { ownedSwarmIds, rawWorkerTitles, rawWorkers, updatedAt };
+  return { ownedSwarmIds, rawWorkerTitles };
 }
 function readJson(file, fallback) { try { return JSON.parse(readFileSync(file,'utf8')); } catch { return fallback; } }
 function timestamp(value) { if (typeof value === 'number') return value; return Date.parse(value || '') || 0; }
@@ -143,7 +163,7 @@ function parseWorkspaces(value) {
 async function getStatus(query = {}, options = {}) {
   const home=options.codexHome || CODEX_HOME, swarmsDir=join(home,'swarms');
   const conversationId=String(query.conversationId || '');
-  const evidence=conversationId ? transcriptEvidence(conversationId, options.appDataDirs || appDataDefaults()) : {ownedSwarmIds:new Set(),rawWorkerTitles:new Set(),rawWorkers:[],updatedAt:0};
+  const evidence=conversationId ? transcriptEvidence(conversationId, options.appDataDirs || appDataDefaults()) : {ownedSwarmIds:new Set(),rawWorkerTitles:new Set()};
   const now=Date.now();
   const { quota, agents, recentWorkers, unreadable }=await new Logs(home).scan();
   const swarms=[]; try { for (const e of readdirSync(swarmsDir, {withFileTypes:true})) { if (!e.isDirectory() || e.name === 'by-conversation') continue; const data=readJson(join(swarmsDir,e.name,'swarm.json'), null); if (data?.swarmId === e.name) swarms.push(data); } } catch {}
@@ -162,10 +182,7 @@ async function getStatus(query = {}, options = {}) {
     if (!conversationId) return true;
     return evidence.rawWorkerTitles.has(a.title);
   }).map(a=>({...a,id:a.sessionId || a.title,usage:{totalTokens:a.totalTokens}}));
-  const lastTranscriptWorker = conversationId && !ownedTasks.length && !raw.length && evidence.rawWorkers?.length
-    ? [{ id: evidence.rawWorkers.at(-1).title, title: evidence.rawWorkers.at(-1).title, profile: evidence.rawWorkers.at(-1).profile, status: 'ok', updatedAt: evidence.rawWorkers.at(-1).finishedAt, finishedAt: evidence.rawWorkers.at(-1).finishedAt }]
-    : [];
-  const singles=[...ownedTasks.map(t=>({...t,status:isRunning(t,now)?'running':(t.status==='running'?'fail':t.status)})),...raw,...lastTranscriptWorker];
+  const singles=[...ownedTasks.map(t=>({...t,status:isRunning(t,now)?'running':(t.status==='running'?'fail':t.status)})),...raw];
   singles.sort((a,b)=>timestamp(b.updatedAt || b.finishedAt || b.startedAt)-timestamp(a.updatedAt || a.finishedAt || a.startedAt));
   const swarmViews=candidates.map(data=>({data, workers:Object.values(data.workers||{}).map(w=>{ const t=timestamp(w.updatedAt || w.startedAt); const running=w.state==='working' && t && now-t<20*60_000 && Number.isInteger(w.pid) && isPidAlive(w.pid); return {id:w.name,title:`@${w.name}`,profile:w.profile,sandbox:w.sandbox,workspace:w.workspace,status:running?'running':(w.state==='working'?'waiting':w.state),usage:w.usage,elapsedSec:w.elapsedSec,startedAt:w.startedAt,finishedAt:w.finishedAt || w.updatedAt}; })}));
   const liveSwarm=swarmViews[0]?.workers.some(w=>w.status==='running') ? swarmViews[0] : null;

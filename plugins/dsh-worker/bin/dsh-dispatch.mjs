@@ -11,8 +11,8 @@ const PLUGIN_ROOT = resolve(__dirname, '..');
 const DEFAULT_AUTH_PATCH = join(PLUGIN_ROOT, 'patches', 'account-auth.yml');
 const DEFAULT_DSH_BIN = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh');
-const DSH_STATE_FILE = join(DSH_HOME, 'dsh-worker-state.json');
-const SWARMS_DIR = join(DSH_HOME, 'swarms');
+const DSH_STATE_FILE = process.env.DSH_STATE_FILE ? resolve(process.env.DSH_STATE_FILE) : join(DSH_HOME, 'dsh-worker-state.json');
+const SWARMS_DIR = process.env.DSH_SWARM_ROOT ? resolve(process.env.DSH_SWARM_ROOT) : join(DSH_HOME, 'swarms');
 const CURRENT_SWARM_FILE = join(SWARMS_DIR, 'current.json');
 
 const VALID_TIERS = new Set(['flash', 'pro']);
@@ -188,8 +188,11 @@ function runSingleDsh({
 
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
+    const MAX_RAW_STDOUT = 256 * 1024;
     child.stdout.on('data', (chunk) => {
-      rawStdout += chunk;
+      if (rawStdout.length < MAX_RAW_STDOUT) {
+        rawStdout += chunk.slice(0, MAX_RAW_STDOUT - rawStdout.length);
+      }
       lineBuf += chunk;
       let nl;
       while ((nl = lineBuf.indexOf('\n')) !== -1) {

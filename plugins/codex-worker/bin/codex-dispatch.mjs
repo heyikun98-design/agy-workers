@@ -8,7 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 const DEFAULT_CODEX_BIN = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
 const VALID_PROFILES = new Set(['default', 'luna', 'terra', 'sol']);
 const CODEX_HOME = process.env.CODEX_HOME || join(homedir(), '.codex');
-const SWARMS_DIR = join(CODEX_HOME, 'swarms');
+const SWARMS_DIR = process.env.CODEX_SWARM_ROOT ? resolve(process.env.CODEX_SWARM_ROOT) : join(CODEX_HOME, 'swarms');
 const CURRENT_SWARM_FILE = join(SWARMS_DIR, 'current.json');
 
 function findCodexBin() {
@@ -768,9 +768,9 @@ async function handleSwarm(argv) {
   process.exit(2);
 }
 
-const STATE_FILE = join(CODEX_HOME, 'codex-worker-state.json');
+const STATE_FILE = process.env.CODEX_STATE_FILE ? resolve(process.env.CODEX_STATE_FILE) : join(CODEX_HOME, 'codex-worker-state.json');
 function recordSingle(task) {
-  mkdirSync(CODEX_HOME, { recursive: true });
+  mkdirSync(dirname(STATE_FILE), { recursive: true });
   withDirLock(`${STATE_FILE}.lock`, () => {
     let state; try { state = JSON.parse(readFileSync(STATE_FILE, 'utf8')); } catch { state = {}; }
     const tasks = Array.isArray(state) ? state : (Array.isArray(state.tasks) ? state.tasks : []);
