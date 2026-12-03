@@ -1,0 +1,7 @@
+{
+  "name": "codex-worker",
+  "displayName": "Codex Worker",
+  "version": "0.1.0",
+  "description": "Dispatch scoped work to Codex and check local quota and subagent activity.",
+  "logo": "assets/logo.svg"
+}

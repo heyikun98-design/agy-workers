@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex Worker</title>
+<script src="/preload.js"></script>
+<style>
+  :root { --fg: var(--foreground, #e3e3e3); --dim: var(--muted-foreground, #9aa0a6); --line: color-mix(in srgb, var(--fg) 12%, transparent); --surface: color-mix(in srgb, var(--fg) 5%, transparent); --green: #34b985; --red: #e27670; --warn: #d9a83f; --sol: #ad82df; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--fg); font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  main { padding: 12px 14px 18px; }
+  .top, .title, .row, .sec-h, .board-controls, .post-head { display: flex; align-items: center; }
+  .top { justify-content: space-between; gap: 8px; margin-bottom: 13px; }
+  .title { gap: 7px; font-weight: 600; font-size: 13.5px; }
+  .brand { width: 16px; height: 16px; flex: none; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--red); }
+  .dot.active { background: var(--green); animation: pulse 1.5s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .4; } }
+  button { font: inherit; color: var(--dim); cursor: pointer; background: transparent; border: 0; padding: 2px 4px; }
+  button:hover, button[aria-pressed="true"] { color: var(--fg); }
+  button:focus-visible, .post:focus-visible { outline: 1px solid var(--dim); outline-offset: 2px; }
+  .sec { margin-top: 16px; }
+  .sec-h { justify-content: space-between; gap: 8px; color: var(--dim); font-size: 10px; font-weight: 600; letter-spacing: .06em; }
+  .quota-item { padding: 7px 0; }
+  .quota-item + .quota-item { border-top: 1px solid var(--line); }
+  .quota-label { justify-content: space-between; gap: 8px; }
+  .quota-name { color: var(--dim); font-size: 11px; min-width: 22px; } .quota-value { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; } .quota-reset { margin-left: auto; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .bar-bg { height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--dim) 18%, transparent); overflow: hidden; margin-top: 6px; }
+  .bar-fg { height: 100%; border-radius: 999px; background: var(--green); transition: width .25s ease; }
+  .bar-fg.warn { background: var(--warn); } .bar-fg.low { background: var(--red); }
+  .swarm { border-left: 2px solid color-mix(in srgb, var(--dim) 45%, transparent); padding-left: 9px; margin-top: 15px; }
+  .swarm-title { font-weight: 600; } .swarm-goal { color: var(--dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .agent { padding: 8px 3px; border-bottom: 1px solid var(--line); } .agent:hover { background: var(--surface); }
+  .row { gap: 7px; min-width: 0; } .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 50px; }
+  .pill { font-size: 10.5px; padding: 1px 5px; border-radius: 3px; color: var(--dim); background: var(--surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 38%; }
+  .pill.sol { color: var(--sol); background: color-mix(in srgb, var(--sol) 12%, transparent); }
+  .meta { margin: 3px 0 0 14px; display: flex; gap: 5px; flex-wrap: wrap; color: var(--dim); font: 10.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; } .meta-sep { opacity: .45; } .meta-status { margin-left: auto; }
+  .board-controls { gap: 6px; font-weight: 400; letter-spacing: 0; } .segments { display: flex; padding: 2px; border-radius: 5px; background: var(--surface); } .segments button { padding: 2px 6px; font-size: 10.5px; border-radius: 3px; } .segments button[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+  .timeline { margin: 9px 0 0 2px; border-left: 1px solid var(--line); }
+  .post { position: relative; padding: 0 2px 13px 14px; min-width: 0; } .post:last-child { padding-bottom: 0; }
+  .post::before { content: ''; position: absolute; left: -3px; top: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--dim); }
+  .post.report::before { background: var(--green); } .post.expandable { cursor: pointer; } .post.expandable:hover { background: var(--surface); }
+  .post-head { justify-content: space-between; gap: 8px; font-weight: 500; } .post-time { color: var(--dim); font-weight: 400; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .post-body { margin-top: 3px; color: var(--dim); font-size: 11.5px; line-height: 1.52; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .post-body.summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+  .empty { color: var(--dim); font-size: 12px; padding: 8px 0; }
+  .hint { margin-top: 16px; padding-top: 9px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--dim); font-size: 10.5px; }
+  .legend, .commands, .legend-item { display: flex; align-items: center; gap: 5px; } .legend, .commands { gap: 9px; }
+  .legend .dot { width: 6px; height: 6px; } .legend .working { background: var(--green); }
+  .copy { padding: 3px 5px; border-radius: 4px; background: var(--surface); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; transition: background .2s, color .2s; } .copy.copied { color: var(--green); background: color-mix(in srgb, var(--green) 15%, transparent); }
+  .state-badge { padding: 2px 5px; border-radius: 4px; background: var(--surface); color: var(--dim); font-size: 10px; font-weight: 400; white-space: nowrap; }
+  .refresh { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 5px; } .refresh:hover { background: var(--surface); } .refresh svg { width: 14px; height: 14px; transition: transform .25s; } .refresh.spin svg { transform: rotate(90deg); }
+  .post-right { display: flex; align-items: center; gap: 5px; } .chevron { width: 11px; height: 11px; color: var(--dim); opacity: .65; transition: transform .2s; } .post[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><div class="title"><img src="/logo.svg" class="brand" alt="OpenAI"><span id="dot" class="dot"></span><span>Codex Worker</span><span id="agentState" class="state-badge">idle</span></div><button id="refresh" class="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.4-3"/></svg></button></div>
+  <div class="sec" style="margin-top:0"><div class="sec-h">QUOTA</div><div id="quota"><div class="empty">Loading…</div></div></div>
+  <div id="swarmBanner" class="swarm" hidden><div class="swarm-title" id="swarmTitle"></div><div class="swarm-goal" id="swarmGoal"></div></div>
+  <div class="sec"><div class="sec-h"><span>AGENTS</span></div><div id="agents"><div class="empty">Loading…</div></div></div>
+  <div class="sec" id="boardSec" hidden><div class="sec-h"><span>BOARD</span><div class="board-controls"><span id="boardCount"></span><div class="segments"><button id="filterAll" aria-pressed="true">All</button><button id="filterReports" aria-pressed="false">Reports</button></div></div></div><div id="board" class="timeline"></div></div>
+  <div class="hint"><div class="legend"><span class="legend-item"><span class="dot working"></span>working</span><span class="legend-item"><span class="dot"></span>idle</span></div><div class="commands"><button class="copy" data-copy="/codex-worker" title="Copy command">/codex-worker</button><button class="copy" data-copy="/swarm" title="Copy command">/swarm</button></div></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtTok = (n) => !n ? '0' : n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >= 1e3 ? (n/1e3).toFixed(1)+'k' : String(n);
+const ago = (ms) => {
+  if (!ms) return '';
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s/60) + 'm ago';
+  if (s < 86400) return Math.floor(s/3600) + 'h ago';
+  return Math.floor(s/86400) + 'd ago';
+};
+const duration = (n) => { const s = Math.max(0, Math.round(Number(n) || 0)); return s >= 60 ? `${Math.floor(s / 60)}m${s % 60}s` : `${s}s`; };
+const expanded = new Set();
+let boardFilter = 'all';
+let boardPosts = [];
+let lastSwarmId = null;
+const conversationId = window.sidecar?.conversationId || new URLSearchParams(location.search).get('conversationId') || '';
+let workspaceUris = [];
+async function updateWorkspaces() {
+  try { const result = await window.sidecar?.getWorkspaceUris?.(); if (Array.isArray(result)) workspaceUris = result; } catch {}
+}
+try { window.sidecar?.onWorkspaceChange?.(() => { updateWorkspaces().then(load); }); } catch {}
+updateWorkspaces();
+
+function renderBoard() {
+  const posts = boardFilter === 'reports' ? boardPosts.filter((p) => !p.isCoordinator) : boardPosts;
+  $('boardCount').textContent = String(posts.length);
+  $('filterAll').setAttribute('aria-pressed', String(boardFilter === 'all'));
+  $('filterReports').setAttribute('aria-pressed', String(boardFilter === 'reports'));
+  $('board').innerHTML = posts.map((p) => {
+    const open = expanded.has(p.id);
+    const author = p.isCoordinator && p.target ? `${p.author} → @${p.target}` : `@${p.author}`;
+    return `<div class="post ${p.isCoordinator ? '' : 'report'} ${p.hasMore ? 'expandable' : ''}" ${p.hasMore ? `role="button" tabindex="0" aria-expanded="${open}" data-id="${esc(p.id)}"` : ''}>
+      <div class="post-head"><span>${esc(author)}</span><span class="post-right"><time class="post-time" title="${esc(p.fullTime)}">${esc(p.time)}</time>${p.hasMore ? '<svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 2.5 3 3.5-3 3.5"/></svg>' : ''}</span></div>
+      <div class="post-body ${open ? '' : 'summary'}">${esc(open ? p.body : p.summary)}</div></div>`;
+  }).join('') || '<div class="empty">暂无汇报。</div>';
+}
+function togglePost(e) {
+  const post = e.target.closest('[data-id]');
+  if (!post) return;
+  const id = post.dataset.id;
+  if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
+  renderBoard();
+}
+$('board').addEventListener('click', togglePost);
+$('board').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); togglePost(e); } });
+$('filterAll').onclick = () => { boardFilter = 'all'; renderBoard(); };
+$('filterReports').onclick = () => { boardFilter = 'reports'; renderBoard(); };
+async function load() {
+  try {
+    const params = new URLSearchParams({ conversationId, workspaces: JSON.stringify(workspaceUris) });
+    const fetchStatus = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
+    const r = await fetchStatus('/api/status?' + params);
+    const d = await r.json();
+    const isActive = d.displayState === 'active';
+    $('dot').className = 'dot ' + (isActive ? 'active' : 'done');
+    $('agentState').textContent = isActive ? `${d.runningCount} working` : 'idle';
+    $('quota').innerHTML = (d.quota || []).map((q) => {
+      const rem = typeof q.remaining === 'number' ? Math.max(0, Math.min(100, q.remaining)) : 0;
+      const cls = rem < 10 ? 'low' : rem < 30 ? 'warn' : '';
+      const value = typeof q.remaining === 'number' ? `${q.remaining}%` : '—';
+      return `<div class="quota-item"><div class="row quota-label"><span class="quota-name">${q.bucket === 'Week' ? '7d' : esc(q.bucket)}</span><span class="quota-value">${esc(value)}</span><span class="quota-reset">${q.resetDelay ? `↻ ${esc(q.resetDelay)}` : ''}</span></div><div class="bar-bg"><div class="bar-fg ${cls}" style="width:${rem}%"></div></div></div>`;
+    }).join('') || '<div class="empty">暂无额度数据。</div>';
+    if ((d.swarm?.id || null) !== lastSwarmId) { expanded.clear(); lastSwarmId = d.swarm?.id || null; }
+    $('swarmBanner').hidden = !d.swarm;
+    if (d.swarm) { $('swarmTitle').textContent = d.swarm.title || 'Codex Swarm'; $('swarmGoal').textContent = d.swarm.goal || ''; }
+    const agents = d.displayedAgents || [];
+    $('agents').innerHTML = agents.length ? agents.map((a) => {
+      const running = a.status === 'running';
+      const metrics = [a.context != null ? `${a.context}% ctx` : '', a.usage?.totalTokens != null ? `${fmtTok(a.usage.totalTokens)} tok` : '', a.elapsedSec != null ? duration(a.elapsedSec) : ''].filter(Boolean);
+      const status = running ? 'working' : (ago(a.finishedAt || a.startedAt) || 'idle');
+      return `<div class="agent"><div class="row"><span class="dot ${running ? 'active' : 'done'}"></span><span class="name" title="${esc(a.title)}">${esc(a.title || a.id)}</span><span class="pill ${a.profile === 'sol' ? 'sol' : ''}">${esc(a.profile || 'codex')}</span>${a.workspace ? `<span class="pill" title="${esc(a.workspace)}">${esc(a.workspace)}</span>` : ''}</div><div class="meta">${metrics.map((m) => `<span>${esc(m)}</span>`).join('<span class="meta-sep">·</span>')}<span class="meta-status">${esc(status)}</span></div></div>`;
+    }).join('') : '<div class="empty">当前会话暂无运行记录。</div>';
+    boardPosts = d.boardPosts || [];
+    $('boardSec').hidden = !boardPosts.length;
+    if (boardPosts.length) renderBoard();
+  } catch (e) { $('quota').innerHTML = `<div class="empty">Error: ${esc(e.message)}</div>`; }
+}
+$('refresh').onclick = () => { const button = $('refresh'); button.classList.remove('spin'); void button.offsetWidth; button.classList.add('spin'); setTimeout(() => button.classList.remove('spin'), 300); load(); };
+document.querySelectorAll('.copy').forEach((button) => button.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(button.dataset.copy);
+    button.classList.add('copied'); button.title = 'Copied';
+    clearTimeout(button.copyTimer);
+    button.copyTimer = setTimeout(() => { button.classList.remove('copied'); button.title = 'Copy command'; }, 1400);
+  } catch { button.title = 'Copy failed'; }
+}));
+load();
+const visible = () => !document.hidden && innerWidth > 0 && innerHeight > 0;
+let wasVisible = visible();
+function visibilityChanged() { const current = visible(); if (current && !wasVisible) load(); wasVisible = current; }
+document.addEventListener('visibilitychange', visibilityChanged);
+window.addEventListener('resize', visibilityChanged);
+setInterval(() => { if (visible()) load(); }, 3000);
+</script>
+</body>
+</html>

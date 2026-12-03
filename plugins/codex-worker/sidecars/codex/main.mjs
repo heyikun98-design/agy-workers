@@ -1,0 +1,189 @@
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+const { Logs } = require('../../lib/logs.cjs');
+
+const CODEX_HOME = process.env.CODEX_HOME || join(homedir(), '.codex');
+const SWARMS_DIR = join(CODEX_HOME, 'swarms');
+const CURRENT_SWARM_FILE = join(SWARMS_DIR, 'current.json');
+const clean = (t) => stripVTControlCharacters(String(t ?? '')).replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+
+function isPidAlive(pid) {
+  if (!pid || typeof pid !== 'number') return true;
+  try { process.kill(pid, 0); return true; }
+  catch (err) { return err?.code === 'EPERM'; }
+}
+
+function formatLocalTime(fullTime) {
+  const m = String(fullTime || '').match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})$/);
+  if (m) {
+    const d = new Date(`${m[1]}T${m[2]}Z`);
+    if (!Number.isNaN(d.getTime())) {
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+  }
+  return String(fullTime || '').match(/\b(\d{2}:\d{2})(?::\d{2})?\b/)?.[1] || fullTime;
+}
+
+function resetDelay(resetMs, now) {
+  if (resetMs === undefined) return '';
+  if (resetMs <= now) return '待更新';
+  const minutes = Math.ceil((resetMs - now) / 60_000);
+  const rest = minutes % 60;
+  if (minutes >= 1440) return `${Math.floor(minutes / 1440)}d`;
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h${rest ? `${rest}m` : ''}`;
+}
+
+function formatRemainingQuota(q, now) {
+  if (!q || typeof q.used !== 'number') return { remaining: null, label: '—' };
+  const remaining = Math.max(0, Math.min(100, 100 - q.used));
+  const delay = resetDelay(q.reset, now);
+  if (delay === '待更新') return { remaining: 100, label: '待更新', resetDelay: delay };
+  return { remaining, label: delay ? `剩余 ${remaining}% (${delay}后重置)` : `剩余 ${remaining}%`, resetDelay: delay };
+}
+
+function readSwarm(data, swarmsDir) {
+  try {
+    const dir = join(swarmsDir, data.swarmId);
+    const boardPath = data.boardFile || join(dir, 'board.md');
+    const boardPosts = [];
+    if (existsSync(boardPath)) {
+      const raw = readFileSync(boardPath, 'utf8');
+      const matches = [...raw.matchAll(/^### \[([^\]\n]+)\]\s+@([^\s\n]+)[^\n]*\n?/gm)];
+      const occurrences = new Map();
+      const posts = matches.map((match, index) => {
+        const fullTime = match[1].trim();
+        const author = match[2].trim();
+        const key = `${fullTime}|${author}`;
+        const occurrence = occurrences.get(key) || 0;
+        occurrences.set(key, occurrence + 1);
+        const isCoordinator = author.toLowerCase() === 'coordinator';
+        let text = raw.slice(match.index + match[0].length, matches[index + 1]?.index ?? raw.length).trim();
+        let target = null;
+        if (isCoordinator) {
+          const dispatch = text.match(/^@([^\s(:：]+)(?:\s*\([^\n]*?\))?\s*[:：]\s*/);
+          if (dispatch) {
+            target = dispatch[1];
+            text = text.slice(dispatch[0].length);
+          }
+        }
+        const body = text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim().slice(0, 1600);
+        const summaryText = body.replace(/\*\*/g, '').replace(/`/g, '').replace(/^[ \t]*(?:[-•]|\d+\.)[ \t]+/gm, '').replace(/^\s*结果\s*[:：]\s*/, '').replace(/\s+/g, ' ').trim();
+        const summary = summaryText.length > 84 ? `${summaryText.slice(0, 83)}…` : summaryText;
+        return {
+          id: `${key}|${occurrence}`,
+          time: formatLocalTime(fullTime),
+          fullTime, author, isCoordinator, target, summary, body,
+          hasMore: body.length > summary.length + 10,
+          head: `${fullTime} · @${author}`
+        };
+      });
+      boardPosts.push(...posts.slice(-8).reverse());
+    }
+    return { data, boardPosts };
+  } catch { return null; }
+}
+
+const transcriptCache = new Map();
+function appDataDefaults() {
+  const dirs = [join(homedir(), '.gemini/antigravity'), join(homedir(), '.gemini/antigravity-ide')];
+  let d = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+  if (d) { d = resolve(d); for (let i=0; i<8; i++) { dirs.unshift(d); if (d.endsWith(`${sep}sidecar_data`)) dirs.unshift(dirname(d)); const parent=dirname(d); if (parent===d) break; d=parent; } }
+  return [...new Set(dirs)];
+}
+function transcriptEvidence(conversationId, dirs = appDataDefaults()) {
+  const ownedSwarmIds = new Set(), rawWorkerTitles = new Set(), rawWorkers = []; let updatedAt = 0;
+  if (!/^[\w-]+$/.test(conversationId)) return { ownedSwarmIds, rawWorkerTitles, rawWorkers, updatedAt };
+  for (const dir of dirs) {
+    const file=join(dir,'brain',conversationId,'.system_generated','logs','transcript.jsonl');
+    try {
+      const st=statSync(file), key=`${st.mtimeMs}:${st.size}`; let entry=transcriptCache.get(file);
+      if (!entry || entry.key!==key) {
+        const raw=readFileSync(file,'utf8');
+        const texts=[];
+        const visit = (v, depth = 0) => {
+          if (typeof v === 'string') {
+            if (depth < 20 && /^["{]/.test(v.trimStart())) {
+              try { const decoded = JSON.parse(v); if (decoded !== v) { visit(decoded, depth + 1); return; } } catch {}
+            }
+            texts.push(v);
+          } else if (Array.isArray(v)) v.forEach(item => visit(item, depth + 1));
+          else if (v && typeof v === 'object') Object.values(v).forEach(item => visit(item, depth + 1));
+        };
+        for (const line of raw.split('\n')) { try { visit(JSON.parse(line)); } catch { texts.push(line); } }
+        const text=texts.join('\n'); const ids=new Set(), titles=new Set(), workers=[];
+        for (const m of text.matchAll(/(?:swarm\s+init[^\r\n]*?--swarm\s+|init\s+--swarm\s+|Initialized\s+(?:Codex|DSH)\s+swarm:\s*)([\w-]+)/g)) ids.add(m[1]);
+        for (const m of text.matchAll(/Codex Worker \[(luna|terra|sol)\]:[ \t]*([^\r\n]+)/g)) {
+          const title = m[2].split(/\\+(?:n|r|012)/, 1)[0].trim().slice(0,140);
+          if (title) { titles.add(title); workers.push({ profile: m[1], title }); }
+        }
+        entry={key, ids, titles, workers}; transcriptCache.set(file,entry);
+      }
+      for (const id of entry.ids) ownedSwarmIds.add(id);
+      for (const title of entry.titles) rawWorkerTitles.add(title);
+      for (const w of entry.workers) rawWorkers.push({ ...w, finishedAt: st.mtimeMs });
+      updatedAt=Math.max(updatedAt,st.mtimeMs);
+    } catch {}
+  }
+  return { ownedSwarmIds, rawWorkerTitles, rawWorkers, updatedAt };
+}
+function readJson(file, fallback) { try { return JSON.parse(readFileSync(file,'utf8')); } catch { return fallback; } }
+function timestamp(value) { if (typeof value === 'number') return value; return Date.parse(value || '') || 0; }
+function isRunning(task, now) { const updated=timestamp(task.updatedAt || task.startedAt); return task.status === 'running' && Number.isInteger(task.pid) && task.pid > 0 && isPidAlive(task.pid) && updated > 0 && now-updated < 20*60_000; }
+function parseWorkspaces(value) {
+  try { const a=typeof value==='string' ? JSON.parse(value) : value; return Array.isArray(a) ? a.map(v => { try { return v.startsWith('file:') ? fileURLToPath(v) : v; } catch { return ''; } }).filter(Boolean).map(v=>resolve(v)) : []; } catch { return []; }
+}
+async function getStatus(query = {}, options = {}) {
+  const home=options.codexHome || CODEX_HOME, swarmsDir=join(home,'swarms');
+  const conversationId=String(query.conversationId || '');
+  const evidence=conversationId ? transcriptEvidence(conversationId, options.appDataDirs || appDataDefaults()) : {ownedSwarmIds:new Set(),rawWorkerTitles:new Set(),rawWorkers:[],updatedAt:0};
+  const now=Date.now();
+  const { quota, agents, recentWorkers, unreadable }=await new Logs(home).scan();
+  const swarms=[]; try { for (const e of readdirSync(swarmsDir, {withFileTypes:true})) { if (!e.isDirectory() || e.name === 'by-conversation') continue; const data=readJson(join(swarmsDir,e.name,'swarm.json'), null); if (data?.swarmId === e.name) swarms.push(data); } } catch {}
+  const state=readJson(join(home,'codex-worker-state.json'), {}), tasks=Array.isArray(state) ? state : (Array.isArray(state.tasks) ? state.tasks : []);
+  const knownOther = new Set();
+  if (conversationId) {
+    for (const s of swarms) if (s.conversationId!==conversationId && s.rootConversationId!==conversationId && !(!s.conversationId && evidence.ownedSwarmIds.has(s.swarmId))) for (const w of Object.values(s.workers || {})) if (w.sessionId) knownOther.add(w.sessionId);
+    for (const t of tasks) if (t.conversationId!==conversationId && t.rootConversationId!==conversationId && t.sessionId) knownOther.add(t.sessionId);
+  }
+  const matches = s => !conversationId || s.conversationId===conversationId || s.rootConversationId===conversationId || (!s.conversationId && evidence.ownedSwarmIds.has(s.swarmId));
+  const candidates=swarms.filter(matches).sort((a,b)=>timestamp(b.updatedAt)-timestamp(a.updatedAt));
+  const ownedTasks=tasks.filter(t => t.id==='single' && (!conversationId || t.conversationId===conversationId || t.rootConversationId===conversationId));
+  const knownOwned=new Set([...ownedTasks.map(t=>t.sessionId), ...candidates.flatMap(s=>Object.values(s.workers||{}).map(w=>w.sessionId))].filter(Boolean));
+  const raw=[...(agents||[]).map(a=>({...a,status:'running'})), ...(recentWorkers||[]).map(a=>({...a,status:'ok',updatedAt:a.finishedAt}))].filter(a=> {
+    if (!a.isWorker || (a.sessionId && (knownOther.has(a.sessionId) || knownOwned.has(a.sessionId)))) return false;
+    if (!conversationId) return true;
+    return evidence.rawWorkerTitles.has(a.title);
+  }).map(a=>({...a,id:a.sessionId || a.title,usage:{totalTokens:a.totalTokens}}));
+  const lastTranscriptWorker = conversationId && !ownedTasks.length && !raw.length && evidence.rawWorkers?.length
+    ? [{ id: evidence.rawWorkers.at(-1).title, title: evidence.rawWorkers.at(-1).title, profile: evidence.rawWorkers.at(-1).profile, status: 'ok', updatedAt: evidence.rawWorkers.at(-1).finishedAt, finishedAt: evidence.rawWorkers.at(-1).finishedAt }]
+    : [];
+  const singles=[...ownedTasks.map(t=>({...t,status:isRunning(t,now)?'running':(t.status==='running'?'fail':t.status)})),...raw,...lastTranscriptWorker];
+  singles.sort((a,b)=>timestamp(b.updatedAt || b.finishedAt || b.startedAt)-timestamp(a.updatedAt || a.finishedAt || a.startedAt));
+  const swarmViews=candidates.map(data=>({data, workers:Object.values(data.workers||{}).map(w=>{ const t=timestamp(w.updatedAt || w.startedAt); const running=w.state==='working' && t && now-t<20*60_000 && Number.isInteger(w.pid) && isPidAlive(w.pid); return {id:w.name,title:`@${w.name}`,profile:w.profile,sandbox:w.sandbox,workspace:w.workspace,status:running?'running':(w.state==='working'?'waiting':w.state),usage:w.usage,elapsedSec:w.elapsedSec,startedAt:w.startedAt,finishedAt:w.finishedAt || w.updatedAt}; })}));
+  const liveSwarm=swarmViews[0]?.workers.some(w=>w.status==='running') ? swarmViews[0] : null;
+  const liveSingle=singles.filter(t=>t.status==='running');
+  let selected=liveSwarm || (!liveSingle.length ? swarmViews[0] : null);
+  if (selected && !liveSwarm && singles.length && timestamp(singles[0].updatedAt || singles[0].finishedAt || singles[0].startedAt)>timestamp(selected.data.updatedAt)) selected=null;
+  let displayedAgents, info=null;
+  if (selected) { info=readSwarm(selected.data,swarmsDir); displayedAgents=[...selected.workers, ...liveSingle]; }
+  else displayedAgents=liveSingle.length ? liveSingle : singles.slice(0,1);
+  const runningCount=displayedAgents.filter(a=>a.status==='running').length;
+  return { quota:[{bucket:'5h',title:'5 小时剩余',...formatRemainingQuota(quota['5h'],now)},{bucket:'Week',title:'一周剩余',...formatRemainingQuota(quota['Week'],now)}], swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal}:null, displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, boardPosts:info?.boardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString() };
+}
+export { getStatus, transcriptEvidence, parseWorkspaces, isPidAlive };
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const { Response, SidecarApp } = await import('sidecar_sdk');
+  const app=new SidecarApp();
+  app.page('/',()=>new Response(readFileSync(join(HERE,'index.html'),'utf8'),{contentType:'text/html'}));
+  app.page('/logo.svg',()=>new Response(readFileSync(join(HERE,'../../assets/logo.svg'),'utf8'),{contentType:'image/svg+xml'}));
+  app.api('/api/status',async query=>{ try { return await getStatus(query); } catch (err) { return {error:String(err.message || err),quota:[],displayedAgents:[],boardPosts:[]}; } },'GET');
+  app.run();
+}

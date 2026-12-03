@@ -1,0 +1,862 @@
+#!/usr/bin/env node
+import { spawn, execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = resolve(__dirname, '..');
+const DEFAULT_AUTH_PATCH = join(PLUGIN_ROOT, 'patches', 'account-auth.yml');
+const DEFAULT_DSH_BIN = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
+const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh');
+const DSH_STATE_FILE = join(DSH_HOME, 'dsh-worker-state.json');
+const SWARMS_DIR = join(DSH_HOME, 'swarms');
+const CURRENT_SWARM_FILE = join(SWARMS_DIR, 'current.json');
+
+const VALID_TIERS = new Set(['flash', 'pro']);
+const VALID_EFFORTS = new Set(['low', 'high', 'max']);
+
+function findDshBin() {
+  if (process.env.DSH_BIN && existsSync(process.env.DSH_BIN)) return process.env.DSH_BIN;
+  try {
+    const found = execFileSync('which', ['dsh'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    if (found && existsSync(found)) return found;
+  } catch { /* ignore */ }
+  if (existsSync(DEFAULT_DSH_BIN)) return DEFAULT_DSH_BIN;
+  throw new Error('dsh CLI not found. Install DeepSeek Harness or set DSH_BIN.');
+}
+
+function isGitRepo(cwd) {
+  try {
+    execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, stdio: ['ignore', 'pipe', 'ignore'] });
+    return true;
+  } catch { return false; }
+}
+
+function getGitDiffStat(cwd) {
+  try {
+    const status = execFileSync('git', ['status', '--short'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const diffStat = execFileSync('git', ['diff', '--stat'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return { status, diffStat };
+  } catch { return { status: '', diffStat: '' }; }
+}
+
+function resolvePatches(extraPatches = [], effort = '', tier = 'flash') {
+  const patches = [];
+  if (process.env.DSH_PATCH_PATH) {
+    patches.push(process.env.DSH_PATCH_PATH);
+  } else if (!process.env.DEEPSEEK_API_KEY && process.env.DSH_USE_ENV_AUTH !== '1') {
+    if (existsSync(DEFAULT_AUTH_PATCH)) patches.push(DEFAULT_AUTH_PATCH);
+  }
+  const normalizedTier = tier || 'flash';
+  if (!VALID_TIERS.has(normalizedTier)) throw new Error(`Unsupported tier "${normalizedTier}". Expected: flash, pro.`);
+  const effectiveEffort = effort || 'high';
+  if (!VALID_EFFORTS.has(effectiveEffort)) throw new Error(`Unsupported effort "${effectiveEffort}". Expected: low, high, max.`);
+  if (normalizedTier === 'pro') {
+    const proPatch = join(PLUGIN_ROOT, 'patches', `pro-${effectiveEffort === 'max' ? 'max' : 'high'}.yml`);
+    if (existsSync(proPatch)) patches.push(proPatch);
+  } else if (effort) {
+    const effortPatch = join(PLUGIN_ROOT, 'patches', `effort-${effectiveEffort}.yml`);
+    if (existsSync(effortPatch)) patches.push(effortPatch);
+  }
+  for (const p of extraPatches) if (p) patches.push(p);
+  return patches;
+}
+
+function resolveAgContext(explicitConvId = '') {
+  let metadata = {};
+  try { metadata = JSON.parse(process.env.ANTIGRAVITY_SOURCE_METADATA || '{}'); } catch {}
+  return {
+    conversationId: explicitConvId || process.env.ANTIGRAVITY_CONVERSATION_ID || metadata.conversationId || metadata.tool?.conversationId || '',
+    rootConversationId: metadata.rootConversationId || metadata.tool?.rootConversationId || '',
+    projectId: process.env.ANTIGRAVITY_PROJECT_ID || metadata.projectId || metadata.tool?.projectId || ''
+  };
+}
+function atomicJson(file, data) {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try { writeFileSync(tmp, JSON.stringify(data, null, 2)); renameSync(tmp, file); }
+  finally { rmSync(tmp, { force: true }); }
+}
+function recordTaskState(entry) {
+  withDirLock(`${DSH_STATE_FILE}.lock`, () => {
+    let data = { tasks: [] };
+    try { const parsed = JSON.parse(readFileSync(DSH_STATE_FILE, 'utf8')); if (Array.isArray(parsed.tasks)) data = parsed; } catch {}
+    const idx = data.tasks.findIndex((t) => t.runKey === entry.runKey);
+    const value = { ...(idx >= 0 ? data.tasks[idx] : {}), ...entry, updatedAt: Date.now() };
+    if (idx >= 0) data.tasks.splice(idx, 1);
+    data.tasks.unshift(value);
+    data.tasks = data.tasks.slice(0, 60);
+    atomicJson(DSH_STATE_FILE, data);
+  });
+}
+function indexSwarm(data) {
+  for (const id of new Set([data.conversationId, data.rootConversationId].filter(Boolean))) {
+    atomicJson(join(SWARMS_DIR, 'by-conversation', `${encodeURIComponent(id)}.json`), { swarmId: data.swarmId, cwd: data.cwd, updatedAt: Date.now() });
+  }
+}
+
+function truncateText(text, maxChars, label) {
+  const trimmed = (text || '').trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const outDir = join(tmpdir(), 'dsh-worker-logs');
+  mkdirSync(outDir, { recursive: true });
+  const file = join(outDir, `${label}-${Date.now()}.txt`);
+  writeFileSync(file, trimmed, 'utf8');
+  const head = trimmed.slice(0, Math.floor(maxChars * 0.75));
+  const tail = trimmed.slice(-Math.floor(maxChars * 0.2));
+  return `${head}\n\n...[truncated ${trimmed.length - maxChars} chars; full output: ${file}]...\n\n${tail}`;
+}
+
+function addUsage(base, delta) {
+  return {
+    inputTokens: Number(base?.inputTokens || 0) + Number(delta?.inputTokens || 0),
+    outputTokens: Number(base?.outputTokens || 0) + Number(delta?.outputTokens || 0),
+    cacheReadTokens: Number(base?.cacheReadTokens || 0) + Number(delta?.cacheReadTokens || 0),
+    totalTokens: Number(base?.totalTokens || 0) + Number(delta?.totalTokens || 0),
+    steps: Number(base?.steps || 0) + Number(delta?.steps || 0)
+  };
+}
+
+function runSingleDsh({
+  dshBin,
+  prompt,
+  cwd,
+  mode = 'read-only',
+  sessionId = '',
+  patches = [],
+  addDirs = [],
+  timeoutSec = 300,
+  maxChars = 6000,
+  label = 'task',
+  onProgress = null
+}) {
+  return new Promise((resolvePromise) => {
+    const args = ['--profile', 'headless'];
+    for (const p of patches) args.push('--patch', p);
+    args.push('--permission-mode', mode, '--approval-policy', 'never', '--json');
+    if (sessionId) args.push('--session-id', sessionId);
+    for (const d of addDirs) args.push('--add-dir', resolve(d));
+    args.push('-');
+
+    const startMs = Date.now();
+    const child = spawn(dshBin, args, { cwd, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+
+    let rawStdout = '';
+    let lineBuf = '';
+    let finalText = '';
+    let textChunks = [];
+    let resolvedSessionId = sessionId || '';
+    let finalError = '';
+    const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, totalTokens: 0, steps: 0 };
+    let stderr = '';
+    let timedOut = false;
+
+    const timer = timeoutSec > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          child.kill('SIGTERM');
+          setTimeout(() => child.kill('SIGKILL'), 3000).unref();
+        }, timeoutSec * 1000)
+      : null;
+
+    function handleJsonLine(line) {
+      const s = line.trim();
+      if (!s) return;
+      let ev;
+      try { ev = JSON.parse(s); } catch { return; }
+      if (ev.type === 'session' && ev.sessionId) {
+        resolvedSessionId = ev.sessionId;
+        if (onProgress) onProgress({ sessionId: resolvedSessionId, usage: { ...usage } });
+      } else if (ev.type === 'text' && typeof ev.text === 'string') {
+        textChunks.push(ev.text);
+      } else if (ev.type === 'status' && ev.phase === 'step_end' && ev.usage) {
+        usage.inputTokens += Number(ev.usage.inputTokens || 0);
+        usage.outputTokens += Number(ev.usage.outputTokens || 0);
+        usage.cacheReadTokens += Number(ev.usage.cacheReadTokens || 0);
+        usage.totalTokens += Number(ev.usage.totalTokens || 0);
+        usage.steps += 1;
+        if (onProgress) onProgress({ sessionId: resolvedSessionId, usage: { ...usage } });
+      } else if (ev.type === 'final') {
+        if (ev.sessionId) resolvedSessionId = ev.sessionId;
+        if (typeof ev.text === 'string') finalText = ev.text;
+        if (ev.reason?.kind === 'error') finalError = ev.reason?.error?.message || 'dsh returned error';
+      }
+    }
+
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      rawStdout += chunk;
+      lineBuf += chunk;
+      let nl;
+      while ((nl = lineBuf.indexOf('\n')) !== -1) {
+        handleJsonLine(lineBuf.slice(0, nl));
+        lineBuf = lineBuf.slice(nl + 1);
+      }
+    });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+
+    child.on('error', (err) => {
+      if (timer) clearTimeout(timer);
+      resolvePromise({ exitCode: 1, elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1), stdout: '', stderrTail: String(err.message || err), sessionId: resolvedSessionId, usage, timedOut: false });
+    });
+
+    child.on('close', (code) => {
+      if (timer) clearTimeout(timer);
+      if (lineBuf.trim()) handleJsonLine(lineBuf);
+      const errLines = stderr.trim().split('\n').filter(Boolean);
+      if (finalError) errLines.push(finalError);
+      const outputText = finalText || textChunks.join('') || (code === 0 ? '' : rawStdout);
+      const effectiveCode = timedOut ? 124 : (finalError && (code ?? 0) === 0 ? 1 : (code ?? 1));
+      resolvePromise({
+        exitCode: effectiveCode,
+        elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1),
+        stdout: truncateText(outputText, maxChars, label),
+        stderrTail: errLines.slice(-18).join('\n'),
+        sessionId: resolvedSessionId,
+        usage,
+        timedOut
+      });
+    });
+
+    child.stdin.write(prompt.endsWith('\n') ? prompt : `${prompt}\n`);
+    child.stdin.end();
+  });
+}
+
+// --- Swarm storage helpers ---------------------------------------------------
+
+function nowIso() {
+  return new Date().toISOString().replace('T', ' ').slice(0, 19);
+}
+
+function getSwarmDir(swarmId) {
+  return join(SWARMS_DIR, swarmId);
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+function withDirLock(lockPath, fn, { timeoutMs = 15000, staleMs = 60000 } = {}) {
+  const start = Date.now();
+  mkdirSync(dirname(lockPath), { recursive: true });
+  for (;;) {
+    try { mkdirSync(lockPath); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let stale = false;
+      try {
+        const owner = JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8'));
+        stale = !pidAlive(owner.pid) || Date.now() - owner.at > staleMs;
+      } catch { try { stale = Date.now() - lstatSync(lockPath).mtimeMs > staleMs; } catch {} }
+      if (stale) { rmSync(lockPath, { recursive: true, force: true }); continue; }
+      if (Date.now() - start >= timeoutMs) throw new Error(`Timed out acquiring lock ${lockPath}`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  try { writeFileSync(join(lockPath, 'owner.json'), JSON.stringify({ pid: process.pid, at: Date.now() })); return fn(); }
+  finally { rmSync(lockPath, { recursive: true, force: true }); }
+}
+
+function loadCurrentSwarm(explicitId = '', explicitConvId = '', cwd = process.cwd()) {
+  const context = resolveAgContext(explicitConvId);
+  const conv = context.conversationId;
+  const read = (id) => {
+    if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) return null;
+    try { const dir = getSwarmDir(id), file = join(dir, 'swarm.json'); const data = JSON.parse(readFileSync(file, 'utf8')); return { dir, file, data, boardFile: data.boardFile || join(dir, 'board.md') }; } catch { return null; }
+  };
+  if (explicitId) { const found = read(explicitId); if (!found) throw new Error(`Swarm "${explicitId}" not found.`); return found; }
+  if (conv) {
+    let indexed;
+    try { indexed = read(JSON.parse(readFileSync(join(SWARMS_DIR, 'by-conversation', `${encodeURIComponent(conv)}.json`), 'utf8')).swarmId); } catch {}
+    if (indexed && (indexed.data.conversationId === conv || indexed.data.rootConversationId === conv)) return indexed;
+    let matches = [];
+    try { matches = readdirSync(SWARMS_DIR, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => read(d.name)).filter(x => x && (x.data.conversationId === conv || x.data.rootConversationId === conv)); } catch {}
+    matches.sort((a, b) => (b.data.updatedAt || 0) - (a.data.updatedAt || 0));
+    if (matches.length) return matches[0];
+  }
+  let current;
+  try { current = read(JSON.parse(readFileSync(CURRENT_SWARM_FILE, 'utf8')).swarmId); } catch {}
+  if (current && (!conv || (!current.data.conversationId && !current.data.rootConversationId && resolve(current.data.cwd || '.') === resolve(cwd)))) return current;
+  throw new Error('No swarm for this conversation. Run `swarm init` or pass `--swarm`.');
+}
+
+function writeSwarm(file, data) {
+  data.updatedAt = Date.now();
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try { writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8'); renameSync(tmp, file); }
+  finally { rmSync(tmp, { force: true }); }
+}
+function saveSwarm(file, data) { withDirLock(`${file}.lock`, () => writeSwarm(file, data)); }
+function saveSwarmWorker(file, name, workerData) {
+  withDirLock(`${file}.lock`, () => {
+    const latest = JSON.parse(readFileSync(file, 'utf8'));
+    latest.workers = latest.workers || {};
+    latest.workers[name] = { ...(latest.workers[name] || {}), ...workerData };
+    writeSwarm(file, latest);
+  });
+}
+function postToBoard(boardFile, author, text) {
+  const body = String(text || '').trim();
+  if (!body) return;
+  withDirLock(`${boardFile}.lock`, () => appendFileSync(boardFile, `\n### [${nowIso()}] @${author}\n${body}\n`, 'utf8'));
+}
+function git(cwd, args, options = {}) {
+  return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], ...options });
+}
+function gitText(cwd, args, options = {}) { return git(cwd, args, { ...options, encoding: 'utf8' }).trim(); }
+function nulList(value) { return value.toString('utf8').split('\0').filter(Boolean); }
+function buildWorktreeSnapshot(worktreePath, baseSha, { maxUntrackedBytes = 5 * 1024 * 1024 } = {}) {
+  if (!baseSha) throw new Error('Missing baseSha; cannot safely snapshot this worktree.');
+  let sparse = '';
+  try { sparse = gitText(worktreePath, ['config', '--bool', 'core.sparseCheckout']); } catch {}
+  if (sparse === 'true') throw new Error('Sparse checkout is not supported.');
+  const submodules = gitText(worktreePath, ['submodule', 'status', '--recursive']);
+  if (submodules.split('\n').some(line => /^[+-U]/.test(line))) throw new Error('Uninitialized or changed submodule; snapshot refused.');
+  const subStatus = gitText(worktreePath, ['status', '--porcelain=v2', '--ignore-submodules=none']);
+  if (subStatus.split('\n').some(line => /^[12] \S+ S(?!\.\.\.)\S{3}/.test(line))) throw new Error('Dirty submodule; snapshot refused.');
+  const sourceHead = gitText(worktreePath, ['rev-parse', 'HEAD']);
+  const commitsAhead = Number(gitText(worktreePath, ['rev-list', '--count', `${baseSha}..HEAD`]));
+  const tmpIndex = join(tmpdir(), `dsh-index-${process.pid}-${randomUUID()}`);
+  const env = { ...process.env, GIT_INDEX_FILE: tmpIndex };
+  try {
+    git(worktreePath, ['read-tree', baseSha], { env });
+    const untrackedFiles = nulList(git(worktreePath, ['ls-files', '-z', '--others', '--exclude-standard'], { env, maxBuffer: 64 * 1024 * 1024 }));
+    for (const path of untrackedFiles) {
+      const stat = lstatSync(join(worktreePath, path));
+      if (stat.isFile() && stat.size > maxUntrackedBytes) throw new Error(`New file exceeds size limit: ${path} (${stat.size} bytes); use --allow-large.`);
+    }
+    for (let i = 0; i < untrackedFiles.length; i += 200) git(worktreePath, ['add', '-N', '--', ...untrackedFiles.slice(i, i + 200)], { env });
+    const patchBuffer = git(worktreePath, ['-c', 'diff.relative=false', 'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', baseSha, '--'], { env, maxBuffer: 64 * 1024 * 1024 });
+    const touchedPaths = nulList(git(worktreePath, ['-c', 'diff.relative=false', 'diff', '--name-only', '-z', '--no-ext-diff', '--no-textconv', baseSha, '--'], { env, maxBuffer: 64 * 1024 * 1024 }));
+    return { baseSha, sourceHead, commitsAhead, untrackedFiles, touchedPaths, patchBuffer, patchSha256: createHash('sha256').update(patchBuffer).digest('hex'), isEmpty: patchBuffer.length === 0 };
+  } finally { rmSync(tmpIndex, { force: true }); rmSync(`${tmpIndex}.lock`, { force: true }); }
+}
+function receiptMatches(w, s) { const r = w.landReceipt; return r?.state === 'applied' && r.baseSha === s.baseSha && r.sourceHead === s.sourceHead && r.patchSha256 === s.patchSha256; }
+function statusPaths(cwd) {
+  const parts = nulList(git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all']));
+  const paths = [];
+  for (let i = 0; i < parts.length; i++) { const item = parts[i]; paths.push(item.slice(3)); if (/[RC]/.test(item.slice(0, 2)) && i + 1 < parts.length) paths.push(parts[++i]); }
+  return paths;
+}
+function pathsOverlap(a, b) { return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`); }
+function worktreeAge(at) { const m = Math.max(0, Math.floor((Date.now() - at) / 60000)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h`; }
+function landLockPath(repoRoot) {
+  return join(resolve(repoRoot, gitText(repoRoot, ['rev-parse', '--git-common-dir'])), 'swarm-land.lock');
+}
+
+function readInput(inputFile) {
+  return inputFile === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(inputFile), 'utf8');
+}
+
+// --- Swarm subcommands -------------------------------------------------------
+
+async function handleSwarm(argv) {
+  const action = argv[0];
+  const opts = {
+    cwd: process.cwd(),
+    swarmId: '',
+    title: 'DSH Swarm',
+    goal: '',
+    name: '',
+    author: 'coordinator',
+    message: '',
+    concurrency: 3,
+    timeout: 300,
+    maxChars: 4000,
+    apply: false,
+    all: false,
+    inputFile: '-'
+  };
+
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--cwd') opts.cwd = resolve(argv[++i]);
+    else if (a === '--swarm') opts.swarmId = argv[++i];
+    else if (a === '--conversation') opts.conversationId = argv[++i];
+    else if (a === '--title') opts.title = argv[++i];
+    else if (a === '--goal') opts.goal = argv[++i];
+    else if (a === '--name') opts.name = argv[++i];
+    else if (a === '--author') opts.author = argv[++i];
+    else if (a === '--message' || a === '-m') opts.message = argv[++i];
+    else if (a === '--concurrency' || a === '-c') opts.concurrency = Math.max(1, Number(argv[++i]) || 3);
+    else if (a === '--timeout') opts.timeout = Number(argv[++i]) || 300;
+    else if (a === '--max-chars') opts.maxChars = Number(argv[++i]) || 4000;
+    else if (a === '--apply') opts.apply = true;
+    else if (a === '--board') opts.board = resolve(argv[++i]);
+    else if (a === '--allow-drift') opts.allowDrift = true;
+    else if (a === '--allow-large') opts.allowLarge = true;
+    else if (a === '--force') opts.force = true;
+    else if (a === '--fresh') opts.fresh = true;
+    else if (a === '--stale') opts.stale = true;
+    else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--max-age-hours') opts.maxAgeHours = Number(argv[++i]);
+    else if (a === '--all') opts.all = true;
+    else if (a === '-' || !a.startsWith('--')) opts.inputFile = a;
+  }
+
+  if (!action || action === '--help' || action === '-h') { console.log('Usage: dsh-dispatch.mjs swarm <init|add|wake|post|status|land|kill|prune> [options]'); return; }
+
+  if (action === 'init') {
+    mkdirSync(SWARMS_DIR, { recursive: true });
+    const swarmId = opts.swarmId || `dsh-swarm-${Date.now()}`;
+    if (!/^[a-zA-Z0-9_-]+$/.test(swarmId)) throw new Error('Invalid swarm ID.');
+    if (existsSync(getSwarmDir(swarmId))) throw new Error(`Swarm ${swarmId} already exists.`);
+    const dir = getSwarmDir(swarmId);
+    mkdirSync(join(dir, 'worktrees'), { recursive: true });
+    mkdirSync(join(dir, 'patches'), { recursive: true });
+    const swarm = {
+      swarmId,
+      ...resolveAgContext(opts.conversationId),
+      engine: 'dsh',
+      title: opts.title,
+      goal: opts.goal,
+      cwd: opts.cwd,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      workers: {},
+      ...(opts.board ? { boardFile: opts.board } : {})
+    };
+    writeFileSync(join(dir, 'swarm.json'), JSON.stringify(swarm, null, 2), 'utf8');
+    const boardFile = opts.board || join(dir, 'board.md');
+    mkdirSync(dirname(boardFile), { recursive: true });
+    withDirLock(`${boardFile}.lock`, () => {
+      if (!existsSync(boardFile)) writeFileSync(boardFile, `# ${opts.title}\n\n**Goal:** ${opts.goal || '(none)'}\n**Repo:** \`${opts.cwd}\`\n`, 'utf8');
+      else appendFileSync(boardFile, `\n### [${nowIso()}] @coordinator\nDSH swarm ${swarmId} joined this shared board.\n`, 'utf8');
+    });
+    atomicJson(CURRENT_SWARM_FILE, { swarmId });
+    indexSwarm(swarm);
+    console.log(`Initialized DSH swarm: ${swarmId}\nBoard: ${boardFile}`);
+    return;
+  }
+
+  const ctx = action === 'prune' && !opts.swarmId ? null : loadCurrentSwarm(opts.swarmId, opts.conversationId, opts.cwd);
+  if (ctx && ['add', 'wake', 'post', 'land'].includes(action)) {
+    const ag = resolveAgContext(opts.conversationId);
+    if (!ctx.data.conversationId && ag.conversationId) {
+      withDirLock(`${ctx.file}.lock`, () => {
+        const latest = JSON.parse(readFileSync(ctx.file, 'utf8'));
+        if (!latest.conversationId) { Object.assign(latest, ag); writeSwarm(ctx.file, latest); }
+        ctx.data = latest;
+      });
+    }
+    indexSwarm(ctx.data);
+  }
+
+  if (action === 'post') {
+    const msg = opts.message || readInput(opts.inputFile);
+    postToBoard(ctx.boardFile, opts.author, msg);
+    withDirLock(`${ctx.file}.lock`, () => { const latest = JSON.parse(readFileSync(ctx.file, 'utf8')); writeSwarm(ctx.file, latest); });
+    console.log(`Posted to ${ctx.boardFile}`);
+    return;
+  }
+
+  if (action === 'status') {
+    const wList = Object.values(ctx.data.workers);
+    const lines = [
+      `## Swarm: ${ctx.data.title} (${ctx.data.swarmId})`,
+      `Goal: ${ctx.data.goal || '—'}`,
+      `Board: ${ctx.boardFile}`,
+      `\n### Roster (${wList.length})`
+    ];
+    for (const w of wList) {
+      const tok = w.usage?.totalTokens || 0;
+      let wtNote = '';
+      if (w.workspace === 'share' && w.worktreePath && existsSync(w.worktreePath) && w.state !== 'killed') {
+        try {
+          const snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
+          const drift = gitText(ctx.data.cwd, ['rev-list', '--count', `${w.baseSha}..HEAD`]);
+          const state = receiptMatches(w, snap) ? 'landed' : (snap.isEmpty && !snap.commitsAhead && !snap.untrackedFiles.length ? 'clean' : 'dirty');
+          wtNote = ` | wt: ${state}, age=${worktreeAge(w.worktreeCreatedAt || w.startedAt)}, mainDrift=${drift}, ahead=${snap.commitsAhead}, untracked=${snap.untrackedFiles.length}`;
+        } catch (e) { wtNote = ` | wt: unknown (${e.message})`; }
+      }
+      lines.push(`- @${w.name} [${w.state}] (${w.tier}/${w.effort}, ${w.mode}, ${w.workspace}, ${tok} tok${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote})`);
+    }
+    const boardTail = readFileSync(ctx.boardFile, 'utf8').trim().split('\n').slice(-20).join('\n');
+    lines.push(`\n### Board (recent)\n${boardTail}`);
+    console.log(lines.join('\n'));
+    return;
+  }
+
+  if (action === 'add') {
+    const dshBin = findDshBin();
+    const raw = readInput(opts.inputFile).trim();
+    const parsed = JSON.parse(raw);
+    const specs = Array.isArray(parsed) ? parsed : [parsed];
+    const baseIsGit = isGitRepo(ctx.data.cwd);
+    const results = new Array(specs.length);
+    let cursor = 0;
+
+    // Pre-register workers & post briefs publicly to board before launching
+    const prepared = specs.map((s, idx) => {
+      const name = String(s.name || s.id || `worker-${idx + 1}`).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+      const tier = s.tier || 'flash';
+      const effort = s.effort || 'high';
+      const mode = s.mode || (s.workspace === 'share' ? 'workspace-write' : 'read-only');
+      const workspace = s.workspace === 'share' && baseIsGit ? 'share' : 'inherit';
+      let worktreePath = '';
+      const baseSha = workspace === 'share' ? gitText(ctx.data.cwd, ['rev-parse', 'HEAD']) : null;
+      if (workspace === 'share') {
+        worktreePath = join(ctx.dir, 'worktrees', name);
+        if (!existsSync(worktreePath)) {
+          execFileSync('git', ['worktree', 'add', '--detach', worktreePath, 'HEAD'], { cwd: ctx.data.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+        }
+      }
+      const taskCwd = worktreePath || (s.cwd ? resolve(s.cwd) : ctx.data.cwd);
+      const brief = String(s.brief || s.prompt || '').trim();
+      postToBoard(ctx.boardFile, 'coordinator', `@${name} (${tier}/${effort}, ${mode}, ${workspace}):\n${brief}`);
+      ctx.data.workers[name] = {
+        name,
+        tier,
+        effort,
+        mode,
+        workspace,
+        cwd: taskCwd,
+        worktreePath,
+        baseSha, worktreeCreatedAt: worktreePath ? Date.now() : null, wakeCount: 0, landReceipt: null,
+        state: 'working',
+        pid: process.pid,
+        sessionId: '',
+        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, totalTokens: 0, steps: 0 },
+        startedAt: Date.now(),
+        updatedAt: Date.now(),
+        elapsedSec: ''
+      };
+      return { name, tier, effort, mode, workspace, taskCwd, brief, addDirs: s.addDirs || [], timeout: s.timeout || opts.timeout, maxChars: s.maxChars || opts.maxChars };
+    });
+    for (const p of prepared) saveSwarmWorker(ctx.file, p.name, ctx.data.workers[p.name]);
+
+    async function runWorker() {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= prepared.length) break;
+        const w = prepared[idx];
+        const patches = resolvePatches([], w.effort, w.tier);
+        const prompt = [
+          `你是 Swarm 成员 @${w.name}（模型 ${w.tier}/${w.effort}，工作目录：${w.taskCwd}）。`,
+          `共享留言板文件：${ctx.boardFile}（开工前请先快速读取留言板了解总目标与其他成员的公开约定；你的最终汇报会自动发布到留言板）。`,
+          `--- 你的任务 ---`,
+          w.brief,
+          `--- 回报要求 ---`,
+          `只返回简短结构化汇报（改动路径或核心结论、执行的验证命令与结果、给其他成员的接口提醒或阻塞），控制在 15 行内，不要执行 git commit。`
+        ].join('\n');
+
+        const addDirs = [...new Set([...w.addDirs, dirname(ctx.boardFile), ...(w.mode !== 'read-only' ? [ctx.dir] : [])].map(d => resolve(d)))];
+
+        const res = await runSingleDsh({
+          dshBin,
+          prompt,
+          cwd: w.taskCwd,
+          mode: w.mode,
+          patches,
+          addDirs,
+          timeoutSec: w.timeout,
+          maxChars: w.maxChars,
+          label: w.name,
+          onProgress: ({ sessionId, usage }) => {
+            const cur = ctx.data.workers[w.name];
+            if (cur) {
+              cur.sessionId = sessionId || cur.sessionId;
+              cur.usage = usage;
+              cur.updatedAt = Date.now();
+              saveSwarmWorker(ctx.file, w.name, cur);
+            }
+          }
+        });
+
+        const cur = ctx.data.workers[w.name];
+        cur.sessionId = res.sessionId || cur.sessionId;
+        cur.usage = res.usage;
+        cur.state = res.exitCode === 0 ? 'waiting' : 'failed';
+        cur.pid = null;
+        cur.elapsedSec = res.elapsedSec;
+        cur.finishedAt = Date.now();
+        cur.diffStat = w.workspace === 'share' ? getGitDiffStat(w.taskCwd).diffStat : '';
+        saveSwarmWorker(ctx.file, w.name, cur);
+
+        postToBoard(ctx.boardFile, w.name, res.stdout || (res.exitCode !== 0 ? `[FAILED ${res.exitCode}] ${res.stderrTail}` : '(no output)'));
+        results[idx] = { ...w, ...res, diffStat: cur.diffStat, sessionId: cur.sessionId };
+      }
+    }
+
+    const count = Math.min(opts.concurrency, prepared.length);
+    await Promise.all(Array.from({ length: count }, () => runWorker()));
+
+    let anyFailed = false;
+    const lines = [`## DSH Swarm Add (${results.length} workers, concurrency=${count})`];
+    for (const r of results) {
+      const ok = r.exitCode === 0;
+      if (!ok) anyFailed = true;
+      lines.push(`\n### [${ok ? 'WAITING' : `FAIL(${r.exitCode})`}] @${r.name} (${r.tier}/${r.effort}, ${r.workspace}, ${r.elapsedSec}s, ${r.usage?.totalTokens || 0} tok)`);
+      if (r.stdout) lines.push(r.stdout);
+      if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
+      if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
+    }
+    console.log(lines.join('\n'));
+    if (anyFailed) process.exit(1);
+    return;
+  }
+
+  if (action === 'wake') {
+    const dshBin = findDshBin();
+    let targets = [];
+    if (opts.name) {
+      const msg = opts.message || readInput(opts.inputFile).trim();
+      targets = [{ name: opts.name, message: msg, fresh: opts.fresh }];
+    } else {
+      const parsed = JSON.parse(readInput(opts.inputFile).trim());
+      targets = Array.isArray(parsed) ? parsed : [parsed];
+    }
+
+    const results = new Array(targets.length);
+    let cursor = 0;
+
+    async function wakeWorker() {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= targets.length) break;
+        const t = targets[idx];
+        const w = ctx.data.workers[t.name];
+        if (!w || w.state === 'killed') {
+          results[idx] = { name: t.name, exitCode: 1, elapsedSec: '0.0', stdout: '', stderrTail: `Worker @${t.name} not found or already killed.` };
+          continue;
+        }
+        const fresh = Boolean(opts.fresh || t.fresh);
+        if (fresh) w.sessionId = '';
+        w.wakeCount = (w.wakeCount || 0) + 1;
+        if (w.wakeCount >= 2 && !fresh) console.error(`@${w.name}: consider recording a summary or using --fresh.`);
+        const tier = t.tier || w.tier;
+        const effort = t.effort || w.effort;
+        const prevUsage = w.usage || {};
+        w.tier = tier;
+        w.effort = effort;
+        w.state = 'working';
+        w.pid = process.pid;
+        w.startedAt = Date.now();
+        w.updatedAt = Date.now();
+        saveSwarmWorker(ctx.file, w.name, w);
+
+        postToBoard(ctx.boardFile, 'coordinator', `@${w.name}: ${t.message}`);
+        const patches = resolvePatches([], effort, tier);
+        const prompt = [
+          `协调者唤醒了 @${w.name}（可先重读共享留言板 ${ctx.boardFile} 获取最新进展）：`,
+          t.message,
+          `完成后简短汇报（15 行内），不要 git commit。`
+        ].join('\n');
+
+        const res = await runSingleDsh({
+          dshBin,
+          prompt,
+          cwd: w.cwd,
+          mode: w.mode,
+          sessionId: w.sessionId,
+          patches,
+          addDirs: [...new Set([dirname(ctx.boardFile), ...(w.mode !== 'read-only' ? [ctx.dir] : [])])],
+          timeoutSec: t.timeout || opts.timeout,
+          maxChars: t.maxChars || opts.maxChars,
+          label: w.name,
+          onProgress: ({ sessionId, usage }) => {
+            w.sessionId = sessionId || w.sessionId;
+            w.usage = addUsage(prevUsage, usage);
+            w.updatedAt = Date.now();
+            saveSwarmWorker(ctx.file, w.name, w);
+          }
+        });
+
+        w.sessionId = res.sessionId || w.sessionId;
+        w.usage = addUsage(prevUsage, res.usage);
+        w.state = res.exitCode === 0 ? 'waiting' : 'failed';
+        w.pid = null;
+        w.elapsedSec = res.elapsedSec;
+        w.finishedAt = Date.now();
+        w.diffStat = w.workspace === 'share' ? getGitDiffStat(w.cwd).diffStat : '';
+        saveSwarmWorker(ctx.file, w.name, w);
+
+        postToBoard(ctx.boardFile, w.name, res.stdout || `[FAILED ${res.exitCode}] ${res.stderrTail}`);
+        results[idx] = { name: w.name, tier, effort, ...res, diffStat: w.diffStat };
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(opts.concurrency, targets.length) }, () => wakeWorker()));
+    let anyFailed = false;
+    const lines = [`## DSH Swarm Wake (${results.length} workers)`];
+    for (const r of results) {
+      const ok = r.exitCode === 0;
+      if (!ok) anyFailed = true;
+      lines.push(`\n### [${ok ? 'WAITING' : `FAIL(${r.exitCode})`}] @${r.name} (${r.elapsedSec}s)`);
+      if (r.stdout) lines.push(r.stdout);
+      if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
+      if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
+    }
+    console.log(lines.join('\n'));
+    if (anyFailed) process.exit(1);
+    return;
+  }
+
+  if (action === 'land') {
+    const repoRoot = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
+    const w = ctx.data.workers[opts.name];
+    if (!w || w.state === 'killed' || !w.worktreePath || !existsSync(w.worktreePath)) throw new Error(`Worker @${opts.name} has no active share worktree.`);
+    const snapshot = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: opts.allowLarge ? Infinity : 5 * 1024 * 1024 });
+    const patchFile = join(ctx.dir, 'patches', `${w.name}.patch`);
+    mkdirSync(dirname(patchFile), { recursive: true });
+    writeFileSync(patchFile, snapshot.patchBuffer);
+    if (!opts.apply) { console.log(`Exported ${patchFile} (${snapshot.touchedPaths.length} files, commitsAhead=${snapshot.commitsAhead})`); return; }
+    withDirLock(landLockPath(repoRoot), () => {
+      const targetHead = gitText(repoRoot, ['rev-parse', 'HEAD']);
+      if (targetHead !== w.baseSha && !opts.allowDrift) throw new Error('Main HEAD drifted from baseSha; use --allow-drift to attempt applying.');
+      const dirty = statusPaths(repoRoot);
+      const collisions = dirty.filter(p => snapshot.touchedPaths.some(t => pathsOverlap(p, t)));
+      if (collisions.length) throw new Error(`Main workspace has conflicting changes: ${collisions.join(', ')}`);
+      if (dirty.length) console.error(`Warning: main workspace has unrelated changes: ${dirty.join(', ')}`);
+      if (snapshot.isEmpty) {
+        if (snapshot.commitsAhead) throw new Error('Empty snapshot contains empty or offsetting commits; refusing to lose commit information.');
+        console.log(`No changes in @${w.name} worktree.`); return;
+      }
+      git(repoRoot, ['apply', '--check', '--whitespace=nowarn', patchFile]);
+      w.landReceipt = { baseSha: w.baseSha, sourceHead: snapshot.sourceHead, patchSha256: snapshot.patchSha256, targetHead, state: 'prepared', at: Date.now() };
+      saveSwarmWorker(ctx.file, w.name, w);
+      git(repoRoot, ['apply', '--whitespace=nowarn', patchFile]);
+      w.landReceipt.state = 'applied'; w.landReceipt.appliedAt = Date.now();
+      saveSwarmWorker(ctx.file, w.name, w);
+      postToBoard(ctx.boardFile, 'coordinator', `Landed @${w.name} patch into main workspace.`);
+      console.log(`Applied ${patchFile} into ${repoRoot}`);
+    });
+    return;
+  }
+
+  if (action === 'kill') {
+    const names = opts.all ? Object.keys(ctx.data.workers) : [opts.name];
+    let failed = false; const killed = [];
+    for (const n of names) {
+      const w = ctx.data.workers[n];
+      if (!w) { console.error(`Worker @${n} not found.`); failed = true; continue; }
+      try {
+        if (w.workspace === 'share' && w.worktreePath && existsSync(w.worktreePath)) {
+          if (!opts.force) {
+            const snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
+            if (!(snap.isEmpty && snap.commitsAhead === 0 && snap.untrackedFiles.length === 0) && !receiptMatches(w, snap)) throw new Error(`unlanded or changed work (ahead=${snap.commitsAhead}, new=${snap.untrackedFiles.length}); land it or use --force`);
+          }
+          git(ctx.data.cwd, ['worktree', 'remove', '--force', w.worktreePath]);
+        }
+        w.state = 'killed'; w.pid = null; w.finishedAt = Date.now();
+        saveSwarmWorker(ctx.file, n, w); killed.push(n);
+      } catch (e) { console.error(`Refused to kill @${n}: ${e.message}`); failed = true; }
+    }
+    console.log(`Killed: ${killed.join(', ') || '(none)'}`);
+    if (failed) process.exitCode = 1;
+    return;
+  }
+
+  if (action === 'prune') {
+    const ids = opts.swarmId ? [opts.swarmId] : (existsSync(SWARMS_DIR) ? readdirSync(SWARMS_DIR, { withFileTypes: true }) : []).filter(d => d.isDirectory()).map(d => d.name);
+    const repos = new Set();
+    const maxAge = opts.maxAgeHours === undefined ? 24 : opts.maxAgeHours;
+    if (!Number.isFinite(maxAge) || maxAge < 0) throw new Error('Invalid --max-age-hours.');
+    for (const id of ids) {
+      const dir = getSwarmDir(id), file = join(dir, 'swarm.json'), worktrees = join(dir, 'worktrees');
+      if (!existsSync(file) || !existsSync(worktrees)) continue;
+      const data = JSON.parse(readFileSync(file, 'utf8'));
+      for (const entry of readdirSync(worktrees, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const path = join(worktrees, entry.name), w = Object.values(data.workers || {}).find(x => x.worktreePath === path);
+        const age = Date.now() - (w?.worktreeCreatedAt || lstatSync(path).mtimeMs);
+        if (w && w.state !== 'killed' && !(opts.stale && age >= maxAge * 3600000 && !pidAlive(w.pid))) continue;
+        try {
+          // Without recorded base metadata, only an unchanged detached HEAD is safe.
+          const base = w?.baseSha || gitText(data.cwd, ['rev-parse', 'HEAD']);
+          const snap = buildWorktreeSnapshot(path, base, { maxUntrackedBytes: Infinity });
+          if (!snap.isEmpty || snap.commitsAhead || snap.untrackedFiles.length || statusPaths(path).length) throw new Error('dirty or ahead/unlanded changes');
+          if (!w?.baseSha && gitText(path, ['rev-parse', 'HEAD']) !== base) throw new Error('missing baseSha and worktree HEAD differs from main');
+          if (pidAlive(w?.pid)) throw new Error('worker PID is alive');
+          console.log(`${opts.dryRun ? 'Would prune' : 'Pruning'} ${path}`);
+          if (!opts.dryRun) { git(data.cwd, ['worktree', 'remove', path]); repos.add(data.cwd); }
+        } catch (e) { console.error(`Skipping ${path}: ${e.message}`); }
+      }
+    }
+    for (const repo of repos) { try { git(repo, ['worktree', 'prune']); } catch (e) { console.error(`worktree prune failed for ${repo}: ${e.message}`); } }
+    return;
+  }
+
+  console.error('Usage: dsh-dispatch.mjs swarm <init|add|wake|post|status|land|kill|prune> [options]');
+  process.exit(2);
+}
+
+// --- Legacy single mode ------------------------------------------------------
+
+function parseSingleArgs(argv) {
+  const opts = { cwd: process.cwd(), permissionMode: 'read-only', tier: 'flash', effort: '', sessionId: '', timeout: 300, maxChars: 6000, patches: [], addDirs: [], inputFile: '-' };
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--cwd') opts.cwd = resolve(argv[++i]);
+    else if (a === '--mode' || a === '--permission-mode') opts.permissionMode = argv[++i];
+    else if (a === '--tier' || a === '--model-tier') opts.tier = argv[++i];
+    else if (a === '--effort' || a === '--reasoning-effort') opts.effort = argv[++i];
+    else if (a === '--session-id') opts.sessionId = argv[++i];
+    else if (a === '--resume') opts.resume = true;
+    else if (a === '--conversation') opts.conversationId = argv[++i];
+    else if (a === '--timeout') opts.timeout = Number(argv[++i]) || 300;
+    else if (a === '--max-chars') opts.maxChars = Number(argv[++i]) || 6000;
+    else if (a === '--patch') opts.patches.push(argv[++i]);
+    else if (a === '--add-dir') opts.addDirs.push(argv[++i]);
+    else if (a === '-' || !a.startsWith('--')) opts.inputFile = a;
+  }
+  return opts;
+}
+
+async function handleSingle(opts) {
+  const ag = resolveAgContext(opts.conversationId);
+  if (opts.resume && !opts.sessionId) {
+    let tasks = []; try { tasks = JSON.parse(readFileSync(DSH_STATE_FILE, 'utf8')).tasks || []; } catch {}
+    const previous = tasks.filter(t => t.id === 'single' && (ag.conversationId ? t.conversationId === ag.conversationId : !t.conversationId && !t.rootConversationId) && t.cwd && resolve(t.cwd) === resolve(opts.cwd) && t.sessionId).sort((a, b) => (b.updatedAt || b.finishedAt || b.startedAt || 0) - (a.updatedAt || a.finishedAt || a.startedAt || 0))[0];
+    if (!previous) throw new Error('No previous single session for this conversation and cwd.');
+    opts.sessionId = previous.sessionId;
+  }
+  const dshBin = findDshBin();
+  const prompt = readInput(opts.inputFile).trim();
+  if (!prompt) { console.error('Empty task prompt.'); process.exit(1); }
+  const patches = resolvePatches(opts.patches, opts.effort, opts.tier);
+  const batchId = `single-${Date.now()}`;
+  const runKey = `${batchId}-${Math.random().toString(36).slice(2, 6)}`;
+  recordTaskState({
+    batchId, runKey, id: 'single', title: prompt.split(/\r?\n/, 1)[0].slice(0, 80),
+    mode: opts.permissionMode, tier: opts.tier || 'flash', effort: opts.effort || 'high',
+    cwd: opts.cwd, ...ag, pid: process.pid, sessionId: opts.sessionId, status: 'running', startedAt: Date.now()
+  });
+  const res = await runSingleDsh({
+    dshBin, prompt, cwd: opts.cwd, mode: opts.permissionMode, sessionId: opts.sessionId,
+    patches, addDirs: opts.addDirs, timeoutSec: opts.timeout, maxChars: opts.maxChars, label: 'single',
+    onProgress: ({ sessionId: sid, usage }) => recordTaskState({ runKey, sessionId: sid, usage })
+  });
+  recordTaskState({ runKey, sessionId: res.sessionId, usage: res.usage, status: res.exitCode === 0 ? 'ok' : 'fail', elapsedSec: res.elapsedSec, pid: null, finishedAt: Date.now() });
+  if (res.stdout) process.stdout.write(`${res.stdout}\n`);
+  if (opts.permissionMode !== 'read-only' && isGitRepo(opts.cwd)) {
+    const { status, diffStat } = getGitDiffStat(opts.cwd);
+    if (status || diffStat) {
+      process.stdout.write(`\n--- workspace changes (${res.elapsedSec}s) ---\n`);
+      if (status) process.stdout.write(`${status}\n`);
+      if (diffStat) process.stdout.write(`${diffStat}\n`);
+    }
+  }
+  if (res.exitCode !== 0) {
+    if (res.timedOut) console.error(`[dsh-worker] timed out after ${opts.timeout}s`);
+    if (res.stderrTail) console.error(res.stderrTail);
+    process.exit(res.exitCode);
+  }
+}
+
+const sub = process.argv[2];
+if (sub === 'swarm') {
+  handleSwarm(process.argv.slice(3)).catch((e) => { console.error(e.message || e); process.exit(1); });
+} else if (sub === 'single' && ['--help', '-h'].includes(process.argv[3])) {
+  console.log('Usage: dsh-dispatch.mjs single [--cwd DIR] [--mode MODE] [--tier TIER] [--session-id ID] [options] [input]');
+} else if (sub === 'single') {
+  handleSingle(parseSingleArgs(process.argv.slice(2))).catch((e) => { console.error(e.message || e); process.exit(1); });
+} else {
+  console.error('Usage: dsh-dispatch.mjs <single|swarm> ...');
+  process.exit(2);
+}

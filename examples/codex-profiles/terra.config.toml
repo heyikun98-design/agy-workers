@@ -1,0 +1,3 @@
+# Example model and reasoning effort; adjust for your account.
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"

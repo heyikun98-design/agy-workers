@@ -1,0 +1,11 @@
+{
+  "codex-status": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\" node ./bin/codex-status.cjs --hook",
+        "timeout": 10
+      }
+    ]
+  }
+}

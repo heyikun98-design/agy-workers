@@ -1,0 +1,8 @@
+# Re-enable DeepSeek Harness local credentials & account plugins in headless mode
+# so dsh-worker reuses the desktop app login without needing a separate API key.
+- id: authorization
+  disabled: false
+- id: deepseek-account
+  disabled: false
+- id: credentials
+  disabled: false
