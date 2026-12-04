@@ -81,14 +81,15 @@ WORKERS
 
 # 4. 先合入再清理（切勿未 land 就 kill！）
 "${DSH[@]}" land --swarm "$SWARM_ID" --name api
-"${DSH[@]}" land --swarm "$SWARM_ID" --name api --apply
-"${DSH[@]}" kill --swarm "$SWARM_ID" --all
+"${DSH[@]}" land --swarm "$SWARM_ID" --name api --apply --kill
+"${DSH[@]}" kill --swarm "$SWARM_ID" --all   # 多工或需统一清理时使用
 ```
 
 - 随时可用 `"${DSH[@]}" status --swarm "$SWARM_ID"` 查看花名册/留言板，或 `"${DSH[@]}" post --swarm "$SWARM_ID" -m "..."` 向共享留言板发布契约更新。
 
 - `wake --swarm "$SWARM_ID" --name api --fresh -m "..."` 清空会话但保留 worktree；JSON 目标也可设置 `"fresh": true`。
 - `land` 默认只导出快照，`--apply` 检查主仓漂移和路径冲突；确需尝试漂移时使用 `--allow-drift`，超过新文件大小限制时使用 `--allow-large`。默认 `kill` 只清理无修改或与已应用回执一致的 worktree，`--force` 会丢弃未落地工作。
+- `land --apply --kill` 合入成功后安全删除 worktree；`--kill` 必须与 `--apply` 同用（单独 `land --kill` 会报错且保留 worktree）。空改动且 0 ahead commit 时也会直接清理并退出 0；若有 ahead commit 仍拒绝。若已合入但清理失败，会输出 `LANDED; KILL_FAILED: <worktreePath> (<reason>)` 并保留 worktree，此时代码已落地，勿重试 land。
 - `"${DSH[@]}" prune --swarm "$SWARM_ID" --stale --max-age-hours 24 --dry-run` 预览清理，去掉 `--dry-run` 执行；脏或超前 worktree 会跳过。
 - 跨引擎混编：DSH 以 workspace-write 实现 → Codex 以 read-only 审查 diff、逻辑和静态检查 → DSH 使用 `land --swarm "$SWARM_ID" --name api --apply` → 主仓全局跑测。两个 swarm 的 `init --board` 指向同一绝对路径。
 

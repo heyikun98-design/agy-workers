@@ -38,7 +38,7 @@ Codex Worker [luna]: 用短标题替换此行末尾
 范围：列出允许修改的路径、需要保留的行为与现有改动。
 验收：列出要运行的最小验证命令及预期结果。
 技能：若适用，加载并使用 $<skill-name>（~/.codex/skills/<skill-name>/SKILL.md）。
-按工单直接完成并验证。把其它代理、提交和发布留给 Gemini。最后只回报改动路径、实际执行的检查和阻塞。
+按工单直接完成并验证。把其它代理、提交和发布留给 Gemini。最后只回报改动路径、实际执行的检查和阻塞（15 行内）。
 CODEX_WORK_ORDER
 ```
 
@@ -75,14 +75,15 @@ WORKERS
 # 3. 按花名定点唤醒续聊（按 thread_id 精准续跑，保留完整上下文与独立 worktree）
 "${CDX[@]}" wake --swarm "$SWARM_ID" --name impl -m "评审发现边界条件 X 未处理，请补齐测试并重跑验证。"
 
-# 4. 先导出审查；确认主仓状态后再应用
+# 4. 先导出审查；确认主仓状态后一步合入并安全清理 worktree
 "${CDX[@]}" land --swarm "$SWARM_ID" --name impl
-"${CDX[@]}" land --swarm "$SWARM_ID" --name impl --apply
-"${CDX[@]}" kill --swarm "$SWARM_ID" --all
+"${CDX[@]}" land --swarm "$SWARM_ID" --name impl --apply --kill
+"${CDX[@]}" kill --swarm "$SWARM_ID" --all   # 多工或需统一清理时使用
 ```
 
 - `wake --swarm "$SWARM_ID" --name impl --fresh -m "..."` 开启新会话并保留 worktree；JSON 目标可设置 `"fresh": true`。
 - `land` 默认只导出完整快照；主仓 HEAD 漂移时须审查后显式加 `--allow-drift`，超大新增文件须显式加 `--allow-large`。同路径的主仓脏改动会阻止应用。
+- `land --apply --kill` 合入成功后安全删除 worktree；`--kill` 必须与 `--apply` 同用（单独 `land --kill` 会报错且保留 worktree）。空改动且 0 ahead commit 时也会直接清理并退出 0；若有 ahead commit 仍拒绝。若已合入但清理失败，会输出 `LANDED; KILL_FAILED: <worktreePath> (<reason>)` 并保留 worktree，此时代码已落地，勿重试 land。
 - `kill` 默认拒绝删除未安全落地的改动或提交；仅在确认丢弃后使用 `--force`。`prune --swarm "$SWARM_ID" --stale --max-age-hours 24 --dry-run` 可预览超龄清理，去掉 `--dry-run` 执行；脏或超前的 worktree 会跳过。
 - 跨引擎预审：DSH 以 workspace-write 实现 → Codex 以 read-only 审阅 diff、逻辑与静态检查 → DSH 执行 `land --apply` → 主仓全局跑测。两引擎通过 `--board` 指向同一个绝对路径共享留言板。
 - 随时可用 `"${CDX[@]}" status --swarm "$SWARM_ID"` 查看花名册/留言板，或 `"${CDX[@]}" post --swarm "$SWARM_ID" -m "..."` 向共享留言板发布契约更新。

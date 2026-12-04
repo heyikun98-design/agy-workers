@@ -296,6 +296,108 @@ async function testEngine(label, dispatchPath, homeEnvKey) {
   }
 }
 
+async function testLandKillAndOutputCaps(label, dispatchPath, homeEnvKey) {
+  console.log(`\n=== Testing ${label} land --apply --kill and output caps ===`);
+  const tmp = mkdtempSync(join(tmpdir(), `p1-land-kill-${label}-`));
+  try {
+    const homeDir = join(tmp, 'home');
+    const env = { [homeEnvKey]: homeDir };
+    const { repo } = initTempGitRepo(tmp);
+
+    // 20 tracked files make diff --stat exceed the 15-file display cap.
+    for (let i = 0; i < 20; i++) {
+      writeFileSync(join(repo, `cap-${String(i).padStart(2, '0')}.txt`), `base ${i}\n`);
+    }
+    assert.equal(run('git', ['add', '.'], { cwd: repo }).code, 0);
+    makeTestRevision(repo, 'cap fixtures');
+    const baseSha = run('git', ['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim();
+
+    const boardFile = join(tmp, 'board.md');
+    const initRes = run('node', [dispatchPath, 'swarm', 'init', '--cwd', repo, '--title', 'Land Kill Test', '--goal', 'Verify land --apply --kill', '--board', boardFile], { env });
+    assert.equal(initRes.code, 0, `init failed: ${initRes.stderr}`);
+    const swarmId = initRes.stdout.match(/swarm:\s+(\S+)/i)[1];
+
+    // (a) dirty worktree: land --apply --kill merges, removes worktree, marks killed.
+    const { wtPath: wtLand } = addFakeWorktreeWorker(homeDir, swarmId, repo, 'wland', baseSha);
+    writeFileSync(join(wtLand, 'keep.txt'), 'landed via --kill\n');
+    const landRes = run('node', [dispatchPath, 'swarm', 'land', '--swarm', swarmId, '--name', 'wland', '--apply', '--kill'], { env });
+    assert.equal(landRes.code, 0, `land --apply --kill failed: ${landRes.stdout}\n${landRes.stderr}`);
+    assert.equal(readFileSync(join(repo, 'keep.txt'), 'utf8'), 'landed via --kill\n', 'landed content missing');
+    assert.equal(existsSync(wtLand), false, 'worktree should be removed by --kill');
+    let swarmData = JSON.parse(readFileSync(join(homeDir, 'swarms', swarmId, 'swarm.json'), 'utf8'));
+    assert.equal(swarmData.workers.wland.state, 'killed', 'worker should be marked killed');
+    assert.equal(swarmData.workers.wland.landReceipt?.state, 'applied', 'land receipt should be applied');
+    console.log('  [PASS] dirty land --apply --kill merged, removed worktree, marked killed');
+
+    // (b) empty worktree with 0 ahead commits: clean up and exit 0.
+    const { wtPath: wtEmpty } = addFakeWorktreeWorker(homeDir, swarmId, repo, 'wempty', baseSha);
+    const emptyRes = run('node', [dispatchPath, 'swarm', 'land', '--swarm', swarmId, '--name', 'wempty', '--apply', '--kill'], { env });
+    assert.equal(emptyRes.code, 0, `empty land --apply --kill failed: ${emptyRes.stdout}\n${emptyRes.stderr}`);
+    assert.match(emptyRes.stdout, /No changes/i);
+    assert.equal(existsSync(wtEmpty), false, 'empty worktree should be removed');
+    swarmData = JSON.parse(readFileSync(join(homeDir, 'swarms', swarmId, 'swarm.json'), 'utf8'));
+    assert.equal(swarmData.workers.wempty.state, 'killed');
+    console.log('  [PASS] empty 0-ahead land --apply --kill cleaned up with exit 0');
+
+    // (c) land --kill without --apply is rejected and preserves the worktree.
+    const { wtPath: wtNoApply } = addFakeWorktreeWorker(homeDir, swarmId, repo, 'wnoapply', baseSha);
+    writeFileSync(join(wtNoApply, 'keep.txt'), 'must survive\n');
+    const refused = run('node', [dispatchPath, 'swarm', 'land', '--swarm', swarmId, '--name', 'wnoapply', '--kill'], { env });
+    assert.notEqual(refused.code, 0, 'land --kill without --apply must fail');
+    assert.match(refused.stderr, /--kill requires --apply/, `unexpected stderr: ${refused.stderr}`);
+    assert.equal(existsSync(wtNoApply), true, 'worktree must survive refused --kill');
+    console.log('  [PASS] land --kill without --apply rejected and worktree preserved');
+
+    // (d) status shows the last 3 complete multi-line board entries.
+    const boardSwarmId = `board-${label}`;
+    const boardInit = run('node', [dispatchPath, 'swarm', 'init', '--swarm', boardSwarmId, '--cwd', repo, '--title', 'Board Tail Test', '--goal', 'Verify board tail', '--board', join(tmp, 'board-tail.md')], { env });
+    assert.equal(boardInit.code, 0, `board init failed: ${boardInit.stderr}`);
+    for (let i = 1; i <= 5; i++) {
+      const post = run('node', [dispatchPath, 'swarm', 'post', '--swarm', boardSwarmId, '--author', `e${i}`, '-m', `ENTRY_${i}_LINE1\nENTRY_${i}_LINE2`], { env });
+      assert.equal(post.code, 0, `post ${i} failed: ${post.stderr}`);
+    }
+    const statusRes = run('node', [dispatchPath, 'swarm', 'status', '--swarm', boardSwarmId], { env });
+    assert.equal(statusRes.code, 0, `status failed: ${statusRes.stderr}`);
+    assert.match(statusRes.stdout, /\(\+2 older entries\)/, `missing older count: ${statusRes.stdout}`);
+    for (const i of [3, 4, 5]) {
+      assert.ok(statusRes.stdout.includes(`ENTRY_${i}_LINE1\nENTRY_${i}_LINE2`), `missing complete entry ${i}: ${statusRes.stdout}`);
+    }
+    assert.ok(!statusRes.stdout.includes('ENTRY_1_LINE1'), 'old entry 1 should be trimmed');
+    assert.ok(!statusRes.stdout.includes('ENTRY_2_LINE1'), 'old entry 2 should be trimmed');
+    console.log('  [PASS] status shows 3 complete entries with (+2 older entries)');
+
+    // (e) diff --stat caps at 15 file lines, keeps the total, and posts diffstat to board.
+    const { wtPath: wtDiff } = addFakeWorktreeWorker(homeDir, swarmId, repo, 'wdiff', baseSha);
+    const fakeBin = join(tmp, label.startsWith('codex') ? 'fake-codex' : 'fake-dsh');
+    const fakeBody = label.startsWith('codex')
+      ? `console.log(JSON.stringify({ type: 'thread.started', thread_id: 't-1' }));\nconsole.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'done' } }));`
+      : `console.log(JSON.stringify({ type: 'session', sessionId: 's-1' }));\nconsole.log(JSON.stringify({ type: 'final', text: 'done' }));`;
+    writeFileSync(fakeBin, `#!/usr/bin/env node\nconst fs = require('fs');\nfor (let i = 0; i < 20; i++) fs.writeFileSync('cap-' + String(i).padStart(2, '0') + '.txt', 'changed ' + i + '\\n');\n${fakeBody}\n`);
+    chmodSync(fakeBin, 0o755);
+    const wakeEnv = { ...env, ...(label.startsWith('codex') ? { CODEX_BIN: fakeBin } : { DSH_BIN: fakeBin }) };
+    const wakeRes = run('node', [dispatchPath, 'swarm', 'wake', '--swarm', swarmId, '--name', 'wdiff', '-m', 'write capped diff'], { env: wakeEnv });
+    assert.equal(wakeRes.code, 0, `wake failed: ${wakeRes.stdout}\n${wakeRes.stderr}`);
+    const diffSection = wakeRes.stdout.split('**Worktree diff:**\n```\n')[1]?.split('\n```')[0];
+    assert.ok(diffSection, `missing worktree diff section: ${wakeRes.stdout}`);
+    const diffLines = diffSection.split('\n');
+    const fileLines = diffLines.map(l => l.trim()).filter(l => /^cap-\d{2}\.txt \|/.test(l));
+    assert.equal(fileLines.length, 15, `diff stat should cap at 15 files: ${diffSection}`);
+    assert.match(diffSection, /\.\.\. \(\+5 more files\)/, `missing collapse marker: ${diffSection}`);
+    assert.match(diffLines[diffLines.length - 1], /20 files changed,/, `summary line lost: ${diffSection}`);
+    const boardAfterWake = readFileSync(boardFile, 'utf8');
+    assert.match(boardAfterWake, /diffstat: 20 files changed,/, `board receipt missing diffstat: ${boardAfterWake}`);
+    assert.equal(existsSync(wtDiff), true, 'wdiff worktree should still exist');
+    console.log('  [PASS] diff --stat caps at 15 files, keeps total, board receipt has diffstat');
+
+    // Help advertises the land --kill switch.
+    const helpRes = run('node', [dispatchPath, 'swarm', '--help'], { env });
+    assert.equal(helpRes.code, 0, `swarm --help exited ${helpRes.code}`);
+    assert.match(helpRes.stdout, /--kill requires --apply/, `help missing --kill: ${helpRes.stdout}`);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function testSwarmRunValidation(label, dispatchPath, homeEnvKey, cases) {
   console.log(`\n=== Testing ${label} swarm run validation ===`);
   const tmp = mkdtempSync(join(tmpdir(), `p1-run-${label}-`));
@@ -533,6 +635,8 @@ async function main() {
 
   await testEngine('codex-worker', CODEX_DISPATCH, 'CODEX_HOME');
   await testEngine('dsh-worker', DSH_DISPATCH, 'DSH_HOME');
+  await testLandKillAndOutputCaps('codex-worker', CODEX_DISPATCH, 'CODEX_HOME');
+  await testLandKillAndOutputCaps('dsh-worker', DSH_DISPATCH, 'DSH_HOME');
   await testSwarmRunValidation('codex-worker', CODEX_DISPATCH, 'CODEX_HOME', [
     { label: 'invalid JSON', input: '{not json', pattern: /JSON|Unexpected/i },
     { label: 'invalid spec reasoningEffort', input: JSON.stringify([{ name: 'w1', brief: 'x', reasoningEffort: 'ultra' }]), pattern: /effort/i },

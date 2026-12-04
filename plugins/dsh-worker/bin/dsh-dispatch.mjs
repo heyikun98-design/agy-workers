@@ -47,12 +47,26 @@ function isGitRepo(cwd) {
   } catch { return false; }
 }
 
+function summarizeDiffStat(diffStat) {
+  const lines = String(diffStat || '').trim().split('\n').filter(Boolean);
+  if (!lines.length) return { text: '', summaryLine: '' };
+  const summaryLine = lines[lines.length - 1].trim();
+  const files = lines.slice(0, -1);
+  if (files.length <= 15) return { text: [...files, summaryLine].join('\n'), summaryLine };
+  const hidden = files.length - 15;
+  return {
+    text: [...files.slice(0, 15), `... (+${hidden} more files)`, summaryLine].join('\n'),
+    summaryLine
+  };
+}
+
 function getGitDiffStat(cwd) {
   try {
     const status = execFileSync('git', ['status', '--short'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    const diffStat = execFileSync('git', ['diff', '--stat'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return { status, diffStat };
-  } catch { return { status: '', diffStat: '' }; }
+    const rawDiffStat = execFileSync('git', ['diff', '--stat'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const { text, summaryLine } = summarizeDiffStat(rawDiffStat);
+    return { status, diffStat: text, diffStatSummary: summaryLine };
+  } catch { return { status: '', diffStat: '', diffStatSummary: '' }; }
 }
 
 function resolvePatches(extraPatches = [], effort = '', tier = 'flash') {
@@ -117,8 +131,8 @@ function truncateText(text, maxChars, label) {
   mkdirSync(outDir, { recursive: true });
   const file = join(outDir, `${label}-${Date.now()}.txt`);
   writeFileSync(file, trimmed, 'utf8');
-  const head = trimmed.slice(0, Math.floor(maxChars * 0.75));
-  const tail = trimmed.slice(-Math.floor(maxChars * 0.2));
+  const head = trimmed.slice(0, Math.floor(maxChars * 0.5));
+  const tail = trimmed.slice(-Math.floor(maxChars * 0.45));
   return `${head}\n\n...[truncated ${trimmed.length - maxChars} chars; full output: ${file}]...\n\n${tail}`;
 }
 
@@ -157,7 +171,7 @@ function runSingleDsh({
   patches = [],
   addDirs = [],
   timeoutSec = 300,
-  maxChars = 6000,
+  maxChars = 4000,
   label = 'task',
   onProgress = null
 }) {
@@ -343,6 +357,25 @@ function postToBoard(boardFile, author, text) {
   const body = String(text || '').trim();
   if (!body) return;
   withDirLock(`${boardFile}.lock`, () => appendFileSync(boardFile, `\n### [${nowIso()}] @${author}\n${body}\n`, 'utf8'));
+}
+function splitBoardEntries(content) {
+  const text = String(content || '');
+  const starts = [];
+  const re = /(?:^|\n)### \[/g;
+  let match;
+  while ((match = re.exec(text)) !== null) starts.push(match.index + (text[match.index] === '\n' ? 1 : 0));
+  return starts.map((start, i) => text.slice(start, i + 1 < starts.length ? starts[i + 1] : text.length).trim());
+}
+function recentBoardTail(content, maxEntries = 3) {
+  const entries = splitBoardEntries(content);
+  if (!entries.length) return String(content || '').trim();
+  const recent = entries.slice(-maxEntries);
+  const older = entries.length - recent.length;
+  return `${older > 0 ? `(+${older} older entries)\n\n` : ''}${recent.join('\n\n')}`;
+}
+function boardReceipt(text, summaryLine) {
+  const body = String(text || '').trim();
+  return summaryLine ? `${body}\n\ndiffstat: ${summaryLine}` : body;
 }
 function git(cwd, args, options = {}) {
   return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], ...options });
@@ -531,10 +564,11 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       cur.pid = null;
       cur.elapsedSec = res.elapsedSec;
       cur.finishedAt = Date.now();
-      cur.diffStat = w.workspace === 'share' ? getGitDiffStat(w.taskCwd).diffStat : '';
+      const diff = w.workspace === 'share' ? getGitDiffStat(w.taskCwd) : { diffStat: '', diffStatSummary: '' };
+      cur.diffStat = diff.diffStat;
       saveSwarmWorker(ctx.file, w.name, cur);
 
-      postToBoard(ctx.boardFile, w.name, res.stdout || (res.exitCode !== 0 ? `[FAILED ${res.exitCode}] ${res.stderrTail}` : '(no output)'));
+      postToBoard(ctx.boardFile, w.name, boardReceipt(res.stdout || (res.exitCode !== 0 ? `[FAILED ${res.exitCode}] ${res.stderrTail}` : '(no output)'), diff.diffStatSummary));
       results[idx] = { ...w, ...res, diffStat: cur.diffStat, sessionId: cur.sessionId };
     }
   }
@@ -577,9 +611,32 @@ function killSwarmWorkers(ctx, { all = false, name = '', force = false }) {
   return { killed, failed };
 }
 
+function cleanupWorktreeAfterLand(ctx, w, repoRoot) {
+  try {
+    if (!w.worktreePath || !existsSync(w.worktreePath)) return { ok: true };
+    const snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
+    const empty = snap.isEmpty && snap.commitsAhead === 0 && snap.untrackedFiles.length === 0;
+    if (!empty && !receiptMatches(w, snap)) throw new Error('worktree still has unlanded changes or commits');
+    git(repoRoot, ['worktree', 'remove', '--force', w.worktreePath], { stdio: ['ignore', 'ignore', 'pipe'] });
+    w.state = 'killed';
+    w.pid = null;
+    w.finishedAt = Date.now();
+    saveSwarmWorker(ctx.file, w.name, w);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+}
+
 // --- Swarm subcommands -------------------------------------------------------
 
 async function handleSwarm(argv) {
+  const SWARM_USAGE = [
+    'Usage: dsh-dispatch.mjs swarm <init|add|run|wake|post|status|land|kill|prune> [options]',
+    '  land --swarm <id> --name <worker> [--apply [--kill]] [--allow-drift] [--allow-large]',
+    '    --kill requires --apply; after a clean land it safely removes the worker worktree.',
+    '    Cleanup failure after landing prints: LANDED; KILL_FAILED: <worktreePath> (<reason>)'
+  ].join('\n');
   const action = argv[0];
   const opts = {
     cwd: process.cwd(),
@@ -594,6 +651,7 @@ async function handleSwarm(argv) {
     maxChars: 4000,
     autoKill: false,
     apply: false,
+    killAfterLand: false,
     all: false,
     inputFile: '-'
   };
@@ -613,6 +671,7 @@ async function handleSwarm(argv) {
     else if (a === '--max-chars') opts.maxChars = Number(argv[++i]) || 4000;
     else if (a === '--auto-kill') opts.autoKill = true;
     else if (a === '--apply') opts.apply = true;
+    else if (a === '--kill') opts.killAfterLand = true;
     else if (a === '--board') opts.board = resolve(argv[++i]);
     else if (a === '--allow-drift') opts.allowDrift = true;
     else if (a === '--allow-large') opts.allowLarge = true;
@@ -625,7 +684,7 @@ async function handleSwarm(argv) {
     else if (a === '-' || !a.startsWith('--')) opts.inputFile = a;
   }
 
-  if (!action || action === '--help' || action === '-h') { console.log('Usage: dsh-dispatch.mjs swarm <init|add|run|wake|post|status|land|kill|prune> [options]'); return; }
+  if (!action || action === '--help' || action === '-h') { console.log(SWARM_USAGE); return; }
 
   if (action === 'init') {
     const { swarmId, boardFile } = initSwarm(opts);
@@ -690,7 +749,7 @@ async function handleSwarm(argv) {
       }
       lines.push(`- @${w.name} [${w.state}] (${w.tier}/${w.effort}, ${w.mode}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote})`);
     }
-    const boardTail = readFileSync(ctx.boardFile, 'utf8').trim().split('\n').slice(-20).join('\n');
+    const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8'));
     lines.push(`\n### Board (recent)\n${boardTail}`);
     console.log(lines.join('\n'));
     return;
@@ -775,10 +834,11 @@ async function handleSwarm(argv) {
         w.pid = null;
         w.elapsedSec = res.elapsedSec;
         w.finishedAt = Date.now();
-        w.diffStat = w.workspace === 'share' ? getGitDiffStat(w.cwd).diffStat : '';
+        const diff = w.workspace === 'share' ? getGitDiffStat(w.cwd) : { diffStat: '', diffStatSummary: '' };
+        w.diffStat = diff.diffStat;
         saveSwarmWorker(ctx.file, w.name, w);
 
-        postToBoard(ctx.boardFile, w.name, res.stdout || `[FAILED ${res.exitCode}] ${res.stderrTail}`);
+        postToBoard(ctx.boardFile, w.name, boardReceipt(res.stdout || `[FAILED ${res.exitCode}] ${res.stderrTail}`, diff.diffStatSummary));
         results[idx] = { name: w.name, tier, effort, ...res, diffStat: w.diffStat };
       }
     }
@@ -800,33 +860,58 @@ async function handleSwarm(argv) {
   }
 
   if (action === 'land') {
+    if (opts.killAfterLand && !opts.apply) throw new Error('--kill requires --apply');
     const repoRoot = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
     const w = ctx.data.workers[opts.name];
     if (!w || w.state === 'killed' || !w.worktreePath || !existsSync(w.worktreePath)) throw new Error(`Worker @${opts.name} has no active share worktree.`);
-    const snapshot = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: opts.allowLarge ? Infinity : 5 * 1024 * 1024 });
     const patchFile = join(ctx.dir, 'patches', `${w.name}.patch`);
-    mkdirSync(dirname(patchFile), { recursive: true });
-    writeFileSync(patchFile, snapshot.patchBuffer);
-    if (!opts.apply) { console.log(`Exported ${patchFile} (${snapshot.touchedPaths.length} files, commitsAhead=${snapshot.commitsAhead})`); return; }
+    if (!opts.apply) {
+      const snapshot = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: opts.allowLarge ? Infinity : 5 * 1024 * 1024 });
+      mkdirSync(dirname(patchFile), { recursive: true });
+      writeFileSync(patchFile, snapshot.patchBuffer);
+      console.log(`Exported ${patchFile} (${snapshot.touchedPaths.length} files, ${snapshot.commitsAhead} commits ahead, sha256=${snapshot.patchSha256})`);
+      return;
+    }
     withDirLock(landLockPath(repoRoot), () => {
+      const snapshot = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: opts.allowLarge ? Infinity : 5 * 1024 * 1024 });
       const targetHead = gitText(repoRoot, ['rev-parse', 'HEAD']);
-      if (targetHead !== w.baseSha && !opts.allowDrift) throw new Error('Main HEAD drifted from baseSha; use --allow-drift to attempt applying.');
+      if (targetHead !== snapshot.baseSha && !opts.allowDrift) throw new Error(`Main HEAD drifted from ${snapshot.baseSha} to ${targetHead}; use --allow-drift to review and proceed.`);
       const dirty = statusPaths(repoRoot);
       const collisions = dirty.filter(p => snapshot.touchedPaths.some(t => pathsOverlap(p, t)));
       if (collisions.length) throw new Error(`Main workspace has conflicting changes: ${collisions.join(', ')}`);
       if (dirty.length) console.error(`Warning: main workspace has unrelated changes: ${dirty.join(', ')}`);
       if (snapshot.isEmpty) {
-        if (snapshot.commitsAhead) throw new Error('Empty snapshot contains empty or offsetting commits; refusing to lose commit information.');
-        console.log(`No changes in @${w.name} worktree.`); return;
+        if (snapshot.commitsAhead) throw new Error(`Snapshot is empty but ${snapshot.commitsAhead} empty or offsetting commits exist; refusing to lose history.`);
+        console.log(`No changes in @${w.name} worktree.`);
+        if (opts.killAfterLand) {
+          const cleanKill = cleanupWorktreeAfterLand(ctx, w, repoRoot);
+          if (cleanKill.ok) console.log(`Removed ${w.worktreePath}`);
+          else console.log(`KILL_FAILED: ${w.worktreePath} (${cleanKill.error})`);
+        }
+        return;
       }
-      git(repoRoot, ['apply', '--check', '--whitespace=nowarn', patchFile]);
-      w.landReceipt = { baseSha: w.baseSha, sourceHead: snapshot.sourceHead, patchSha256: snapshot.patchSha256, targetHead, state: 'prepared', at: Date.now() };
+      mkdirSync(dirname(patchFile), { recursive: true });
+      const applyPatchFile = `${patchFile}.${process.pid}.${Date.now()}.tmp`;
+      writeFileSync(applyPatchFile, snapshot.patchBuffer);
+      try {
+        git(repoRoot, ['apply', '--check', '--whitespace=nowarn', applyPatchFile], { stdio: 'inherit' });
+        w.landReceipt = { baseSha: snapshot.baseSha, sourceHead: snapshot.sourceHead, patchSha256: snapshot.patchSha256, targetHead, state: 'prepared', at: Date.now() };
+        saveSwarmWorker(ctx.file, w.name, w);
+        git(repoRoot, ['apply', '--whitespace=nowarn', applyPatchFile], { stdio: 'inherit' });
+      } finally {
+        try { rmSync(applyPatchFile, { force: true }); } catch (err) {
+          console.error(`Warning: failed to remove temporary patch ${applyPatchFile}: ${err.message || err}`);
+        }
+      }
+      w.landReceipt = { ...w.landReceipt, state: 'applied', appliedAt: Date.now() };
       saveSwarmWorker(ctx.file, w.name, w);
-      git(repoRoot, ['apply', '--whitespace=nowarn', patchFile]);
-      w.landReceipt.state = 'applied'; w.landReceipt.appliedAt = Date.now();
-      saveSwarmWorker(ctx.file, w.name, w);
-      postToBoard(ctx.boardFile, 'coordinator', `Landed @${w.name} patch into main workspace.`);
-      console.log(`Applied ${patchFile} into ${repoRoot}`);
+      postToBoard(ctx.boardFile, 'coordinator', `Landed @${w.name} patch into main workspace (${snapshot.patchSha256}).`);
+      console.log(`Applied ${patchFile} cleanly into ${repoRoot}`);
+      if (opts.killAfterLand) {
+        const cleanKill = cleanupWorktreeAfterLand(ctx, w, repoRoot);
+        if (cleanKill.ok) console.log(`Removed ${w.worktreePath}`);
+        else console.log(`LANDED; KILL_FAILED: ${w.worktreePath} (${cleanKill.error})`);
+      }
     });
     return;
   }
@@ -868,14 +953,14 @@ async function handleSwarm(argv) {
     return;
   }
 
-  console.error('Usage: dsh-dispatch.mjs swarm <init|add|run|wake|post|status|land|kill|prune> [options]');
+  console.error(SWARM_USAGE);
   process.exit(2);
 }
 
 // --- Legacy single mode ------------------------------------------------------
 
 function parseSingleArgs(argv) {
-  const opts = { cwd: process.cwd(), permissionMode: 'read-only', tier: 'flash', effort: '', sessionId: '', timeout: 300, maxChars: 6000, patches: [], addDirs: [], inputFile: '-' };
+  const opts = { cwd: process.cwd(), permissionMode: 'read-only', tier: 'flash', effort: '', sessionId: '', timeout: 300, maxChars: 4000, patches: [], addDirs: [], inputFile: '-' };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--cwd') opts.cwd = resolve(argv[++i]);
@@ -886,7 +971,7 @@ function parseSingleArgs(argv) {
     else if (a === '--resume') opts.resume = true;
     else if (a === '--conversation') opts.conversationId = argv[++i];
     else if (a === '--timeout') opts.timeout = Number(argv[++i]) || 300;
-    else if (a === '--max-chars') opts.maxChars = Number(argv[++i]) || 6000;
+    else if (a === '--max-chars') opts.maxChars = Number(argv[++i]) || 4000;
     else if (a === '--patch') opts.patches.push(argv[++i]);
     else if (a === '--add-dir') opts.addDirs.push(argv[++i]);
     else if (a === '-' || !a.startsWith('--')) opts.inputFile = a;
