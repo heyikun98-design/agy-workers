@@ -626,13 +626,64 @@ async function testDshAuthAndCost() {
   }
 }
 
+async function testNestedSeatbeltAndBlockedStatus() {
+  console.log('\n=== Testing nested Seatbelt and blocked status ===');
+  const tmp = mkdtempSync(join(tmpdir(), 'worker-blocked-'));
+  try {
+    const fake = join(tmp, 'worker');
+    const probe = join(tmp, 'probe');
+    const calls = join(tmp, 'calls');
+    writeFileSync(fake, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(process.env.CALLS, 'x');
+const text = process.env.RECEIPT || 'status: PASS';
+console.log(JSON.stringify(process.env.ENGINE === 'codex' ? {type:'item.completed',item:{type:'agent_message',text}} : {type:'final',text}));
+`);
+    writeFileSync(probe, '#!/bin/sh\nexit "${PROBE_EXIT:-0}"\n');
+    chmodSync(fake, 0o755); chmodSync(probe, 0o755);
+    const base = { CODEX_HOME: join(tmp, 'codex'), DSH_HOME: join(tmp, 'dsh'), CODEX_BIN: fake, DSH_BIN: fake, CODEX_SANDBOX_EXEC_BIN: probe, CALLS: calls, ENGINE: 'codex' };
+    const state = (engine) => JSON.parse(readFileSync(join(base[engine === 'codex' ? 'CODEX_HOME' : 'DSH_HOME'], `${engine}-worker-state.json`), 'utf8')).tasks.at(engine === 'codex' ? -1 : 0);
+    const single = (engine, extra = {}, args = []) => run('node', [engine === 'codex' ? CODEX_DISPATCH : DSH_DISPATCH, 'single', '--cwd', tmp, ...args, '-'], { env: { ...base, ENGINE: engine, ...extra }, input: 'test' });
+    for (const sandbox of ['workspace-write', 'read-only']) {
+      const r = single('codex', { PROBE_EXIT: '71' }, ['--sandbox', sandbox]);
+      assert.equal(r.code, 71, r.stderr); assert.equal(existsSync(calls), false);
+      assert.equal(state('codex').status, 'blocked'); assert.equal(state('codex').blockedReason, 'nested_sandbox');
+    }
+    assert.equal(single('codex', { PROBE_EXIT: '71' }, ['--sandbox', 'danger-full-access']).code, 0);
+    assert.equal(readFileSync(calls, 'utf8'), 'x');
+    assert.equal(single('codex', { PROBE_EXIT: '0' }).code, 0);
+    assert.equal(readFileSync(calls, 'utf8'), 'xx');
+    for (const engine of ['codex', 'dsh']) {
+      const env = { ...base, ENGINE: engine, PROBE_EXIT: '0', RECEIPT: 'status: BLOCKED' };
+      assert.equal(single(engine, env).code, 3); assert.equal(state(engine).status, 'blocked');
+      assert.equal(state(engine).blockedReason, 'worker_reported_blocked');
+      const dispatch = engine === 'codex' ? CODEX_DISPATCH : DSH_DISPATCH;
+      const init = run('node', [dispatch, 'swarm', 'init', '--cwd', tmp, '--title', 'blocked'], { env });
+      assert.equal(init.code, 0, init.stderr);
+      const sid = init.stdout.match(/swarm:\s+(\S+)/i)[1];
+      const add = run('node', [dispatch, 'swarm', 'add', '--swarm', sid, '-'], { env, input: JSON.stringify([{ name: 'blocked', workspace: 'inherit', brief: 'test' }]) });
+      assert.notEqual(add.code, 0, add.stderr); assert.match(add.stdout, /\[BLOCKED\(3\)\]/);
+      const swarm = JSON.parse(readFileSync(join(base[engine === 'codex' ? 'CODEX_HOME' : 'DSH_HOME'], 'swarms', sid, 'swarm.json'), 'utf8'));
+      assert.equal(swarm.workers.blocked.state, 'blocked');
+      const pass = single(engine, { RECEIPT: 'status: BLOCKED\nstatus: PASS\nbody BLOCKED sandbox-exec: sandbox_apply: Operation not permitted' });
+      assert.equal(pass.code, 0, pass.stderr); assert.equal(state(engine).status, 'ok'); assert.equal(state(engine).blockedReason, undefined);
+      const nested = single(engine, { RECEIPT: 'sandbox-exec: sandbox_apply: Operation not permitted' });
+      assert.equal(nested.code, 71); assert.equal(state(engine).blockedReason, 'nested_sandbox');
+    }
+    console.log('  [PASS] sandbox preflight and worker receipts');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
 async function main() {
+  // The suite uses fake workers; keep unrelated tests independent of the host Seatbelt.
+  process.env.CODEX_SANDBOX_EXEC_BIN = '/usr/bin/true';
   for (const f of [CODEX_DISPATCH, DSH_DISPATCH, CODEX_MAIN, DSH_MAIN]) {
     const chk = run('node', ['--check', f]);
     assert.equal(chk.code, 0, `node --check failed on ${f}: ${chk.stderr}`);
   }
   console.log('[PASS] node --check passed on all 4 .mjs files');
 
+  await testNestedSeatbeltAndBlockedStatus();
   await testEngine('codex-worker', CODEX_DISPATCH, 'CODEX_HOME');
   await testEngine('dsh-worker', DSH_DISPATCH, 'DSH_HOME');
   await testLandKillAndOutputCaps('codex-worker', CODEX_DISPATCH, 'CODEX_HOME');

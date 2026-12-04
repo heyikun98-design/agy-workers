@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
@@ -106,6 +106,22 @@ function addUsage(base, delta) {
   };
 }
 
+function detectBlockedOutput(stdout) {
+  const statuses = [...String(stdout || '').matchAll(/^\s*status\s*:\s*(PASS|PARTIAL|BLOCKED)\b/gim)];
+  if (statuses.length) return statuses.at(-1)[1].toUpperCase() === 'BLOCKED'
+    ? { blocked: true, blockedReason: 'worker_reported_blocked' } : { blocked: false };
+  return /sandbox-exec:\s*sandbox_apply:\s*Operation not permitted/i.test(stdout)
+    ? { blocked: true, blockedReason: 'nested_sandbox' } : { blocked: false };
+}
+
+function detectNestedSeatbelt(sandbox) {
+  if (sandbox === 'danger-full-access' || (process.platform !== 'darwin' && !process.env.CODEX_SANDBOX_EXEC_BIN)) return { nested: false };
+  const result = spawnSync(process.env.CODEX_SANDBOX_EXEC_BIN || '/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true'], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: 3000 });
+  const detail = result.stderr || '';
+  return result.status !== 0 && (result.status === 71 || /sandbox_apply|Operation not permitted/i.test(detail))
+    ? { nested: true, detail } : { nested: false };
+}
+
 function runSingleCodex({
   codexBin,
   profile = 'default',
@@ -149,6 +165,10 @@ function runSingleCodex({
       ? trimmedPrompt
       : `${headerLine}\n${trimmedPrompt}`;
 
+    if (detectNestedSeatbelt(sandbox).nested) {
+      resolvePromise({ exitCode: 71, elapsedSec: '0.0', stdout: '', stderrTail: 'Nested macOS Seatbelt sandbox detected (sandbox_apply: Operation not permitted). Refusing to weaken --sandbox ' + sandbox + ' to danger-full-access. Re-run outside the outer sandbox to preserve the requested permission boundary.', sessionId, usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 0 }, timedOut: false, blocked: true, blockedReason: 'nested_sandbox' });
+      return;
+    }
     const startMs = Date.now();
     const child = spawn(codexBin, args, { cwd, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
 
@@ -215,8 +235,10 @@ function runSingleCodex({
       if (lineBuf.trim()) handleJsonLine(lineBuf);
       const errLines = stderr.trim().split('\n').filter(Boolean);
       const finalMsg = agentMessages.length ? agentMessages[agentMessages.length - 1] : '';
+      const blocked = code === 0 && !timedOut ? detectBlockedOutput(finalMsg) : { blocked: false };
       resolvePromise({
-        exitCode: timedOut ? 124 : (code ?? 1),
+        ...blocked,
+        exitCode: blocked.blocked ? (blocked.blockedReason === 'nested_sandbox' ? 71 : 3) : (timedOut ? 124 : (code ?? 1)),
         elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1),
         stdout: truncateText(finalMsg, maxChars, label),
         stderrTail: errLines.slice(-18).join('\n'),
@@ -532,7 +554,8 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       const cur = ctx.data.workers[w.name];
       cur.sessionId = res.sessionId || cur.sessionId;
       cur.usage = res.usage;
-      cur.state = res.exitCode === 0 ? 'waiting' : 'failed';
+      cur.state = res.blocked ? 'blocked' : (res.exitCode === 0 ? 'waiting' : 'failed');
+      if (res.blocked) cur.blockedReason = res.blockedReason; else delete cur.blockedReason;
       cur.pid = null;
       cur.elapsedSec = res.elapsedSec;
       cur.finishedAt = Date.now();
@@ -553,7 +576,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
   for (const r of results) {
     const ok = r.exitCode === 0;
     if (!ok) anyFailed = true;
-    lines.push(`\n### [${ok ? 'WAITING' : `FAIL(${r.exitCode})`}] @${r.name} (${r.profile}, ${r.workspace}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
+    lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.profile}, ${r.workspace}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
     if (r.stdout) lines.push(r.stdout);
     if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
     if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
@@ -804,7 +827,8 @@ async function handleSwarm(argv) {
 
         w.sessionId = res.sessionId || w.sessionId;
         w.usage = addUsage(prevUsage, res.usage);
-        w.state = res.exitCode === 0 ? 'waiting' : 'failed';
+        w.state = res.blocked ? 'blocked' : (res.exitCode === 0 ? 'waiting' : 'failed');
+        if (res.blocked) w.blockedReason = res.blockedReason; else delete w.blockedReason;
         w.pid = null;
         w.elapsedSec = res.elapsedSec;
         w.finishedAt = Date.now();
@@ -823,7 +847,7 @@ async function handleSwarm(argv) {
     for (const r of results) {
       const ok = r.exitCode === 0;
       if (!ok) anyFailed = true;
-      lines.push(`\n### [${ok ? 'WAITING' : `FAIL(${r.exitCode})`}] @${r.name} (${r.elapsedSec}s, ${formatUsage(r.usage)})`);
+      lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.elapsedSec}s, ${formatUsage(r.usage)})`);
       if (r.stdout) lines.push(r.stdout);
       if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
       if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
@@ -976,7 +1000,7 @@ async function handleSingle(argv) {
   const start=Date.now(), task={ runKey: randomUUID(), id:'single', title, profile:o.profile, sandbox:o.sandbox, cwd:o.cwd, ...ag, pid:process.pid, sessionId:o.sessionId || '', usage:{}, status:'running', startedAt:start, updatedAt:start };
   const codexBin=findCodexBin(); recordSingle(task);
   const result=await runSingleCodex({ codexBin, profile:o.profile, reasoningEffort:o.reasoningEffort, sandbox:o.sandbox, cwd:o.cwd, title, prompt, sessionId:o.sessionId, skipGitCheck:o.skip, timeoutSec:o.timeout, maxChars:o.maxChars, onProgress: p => { Object.assign(task,p,{updatedAt:Date.now()}); recordSingle(task); } });
-  Object.assign(task,{pid:null, sessionId:result.sessionId, usage:result.usage, status:result.exitCode===0?'ok':'fail', elapsedSec:Number(result.elapsedSec), updatedAt:Date.now(), finishedAt:Date.now()}); recordSingle(task);
+  Object.assign(task,{pid:null, sessionId:result.sessionId, usage:result.usage, status:result.blocked?'blocked':(result.exitCode===0?'ok':'fail'), blockedReason:result.blockedReason, elapsedSec:Number(result.elapsedSec), updatedAt:Date.now(), finishedAt:Date.now()}); recordSingle(task);
   if (result.stdout) console.log(result.stdout); if (result.stderrTail && result.exitCode) console.error(result.stderrTail);
   if (o.sandbox !== 'read-only' && isGitRepo(o.cwd)) { const d=getGitDiffStat(o.cwd); if (d.status || d.diffStat) console.log(`\nGit status:\n${d.status || '(clean)'}\nDiff stat:\n${d.diffStat || '(none)'}`); }
   process.exitCode=result.exitCode;

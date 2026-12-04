@@ -162,6 +162,14 @@ function formatUsage(u) {
   return `${formatCompactNum(total)} tok (new ${formatCompactNum(inp)}, cached ${formatCompactNum(cached)}, out ${formatCompactNum(out)})`;
 }
 
+function detectBlockedOutput(stdout) {
+  const statuses = [...String(stdout || '').matchAll(/^\s*status\s*:\s*(PASS|PARTIAL|BLOCKED)\b/gim)];
+  if (statuses.length) return statuses.at(-1)[1].toUpperCase() === 'BLOCKED'
+    ? { blocked: true, blockedReason: 'worker_reported_blocked' } : { blocked: false };
+  return /sandbox-exec:\s*sandbox_apply:\s*Operation not permitted/i.test(stdout)
+    ? { blocked: true, blockedReason: 'nested_sandbox' } : { blocked: false };
+}
+
 function runSingleDsh({
   dshBin,
   prompt,
@@ -264,8 +272,10 @@ function runSingleDsh({
       if (finalError) errLines.push(finalError);
       const outputText = finalText || textChunks.join('') || (code === 0 ? '' : rawStdout);
       const effectiveCode = timedOut ? 124 : (finalError && (code ?? 0) === 0 ? 1 : (code ?? 1));
+      const blocked = effectiveCode === 0 && !timedOut ? detectBlockedOutput(outputText) : { blocked: false };
       resolvePromise({
-        exitCode: effectiveCode,
+        ...blocked,
+        exitCode: blocked.blocked ? (blocked.blockedReason === 'nested_sandbox' ? 71 : 3) : effectiveCode,
         elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1),
         stdout: truncateText(redact(outputText), maxChars, label),
         stderrTail: redact(errLines.slice(-18).join('\n')),
@@ -560,7 +570,8 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       const cur = ctx.data.workers[w.name];
       cur.sessionId = res.sessionId || cur.sessionId;
       cur.usage = res.usage;
-      cur.state = res.exitCode === 0 ? 'waiting' : 'failed';
+      cur.state = res.blocked ? 'blocked' : (res.exitCode === 0 ? 'waiting' : 'failed');
+      if (res.blocked) cur.blockedReason = res.blockedReason; else delete cur.blockedReason;
       cur.pid = null;
       cur.elapsedSec = res.elapsedSec;
       cur.finishedAt = Date.now();
@@ -581,7 +592,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
   for (const r of results) {
     const ok = r.exitCode === 0;
     if (!ok) anyFailed = true;
-    lines.push(`\n### [${ok ? 'WAITING' : `FAIL(${r.exitCode})`}] @${r.name} (${r.tier}/${r.effort}, ${r.workspace}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
+    lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.tier}/${r.effort}, ${r.workspace}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
     if (r.stdout) lines.push(r.stdout);
     if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
     if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
@@ -830,7 +841,8 @@ async function handleSwarm(argv) {
 
         w.sessionId = res.sessionId || w.sessionId;
         w.usage = addUsage(prevUsage, res.usage);
-        w.state = res.exitCode === 0 ? 'waiting' : 'failed';
+        w.state = res.blocked ? 'blocked' : (res.exitCode === 0 ? 'waiting' : 'failed');
+        if (res.blocked) w.blockedReason = res.blockedReason; else delete w.blockedReason;
         w.pid = null;
         w.elapsedSec = res.elapsedSec;
         w.finishedAt = Date.now();
@@ -849,7 +861,7 @@ async function handleSwarm(argv) {
     for (const r of results) {
       const ok = r.exitCode === 0;
       if (!ok) anyFailed = true;
-      lines.push(`\n### [${ok ? 'WAITING' : `FAIL(${r.exitCode})`}] @${r.name} (${r.elapsedSec}s, ${formatUsage(r.usage)})`);
+      lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.elapsedSec}s, ${formatUsage(r.usage)})`);
       if (r.stdout) lines.push(r.stdout);
       if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
       if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
@@ -1003,7 +1015,7 @@ async function handleSingle(opts) {
     patches, addDirs: opts.addDirs, timeoutSec: opts.timeout, maxChars: opts.maxChars, label: 'single',
     onProgress: ({ sessionId: sid, usage }) => recordTaskState({ runKey, sessionId: sid, usage })
   });
-  recordTaskState({ runKey, sessionId: res.sessionId, usage: res.usage, status: res.exitCode === 0 ? 'ok' : 'fail', elapsedSec: res.elapsedSec, pid: null, finishedAt: Date.now() });
+  recordTaskState({ runKey, sessionId: res.sessionId, usage: res.usage, status: res.blocked ? 'blocked' : (res.exitCode === 0 ? 'ok' : 'fail'), blockedReason: res.blockedReason, elapsedSec: res.elapsedSec, pid: null, finishedAt: Date.now() });
   if (res.stdout) process.stdout.write(`${res.stdout}\n`);
   if (opts.permissionMode !== 'read-only' && isGitRepo(opts.cwd)) {
     const { status, diffStat } = getGitDiffStat(opts.cwd);
