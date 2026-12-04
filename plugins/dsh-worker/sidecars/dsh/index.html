@@ -99,8 +99,8 @@
       <div class="metric-value" id="tokTotal">—</div>
     </div>
     <div class="metric">
-      <div class="metric-label" id="costLabel" title="按 DeepSeek API 价格估算的参考消费">EST. COST</div>
-      <div class="metric-value" id="costTotal">—</div>
+      <div class="metric-label" id="rightLabel">EST. COST</div>
+      <div class="metric-value" id="rightValue">—</div>
     </div>
   </div>
 
@@ -126,7 +126,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtTok = (n) => !n ? '0' : n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >= 1e3 ? (n/1e3).toFixed(1)+'k' : String(n);
-const fmtCost = (c) => !c || c <= 0 ? '$0.0000' : c < 0.01 ? '$' + c.toFixed(4) : '$' + c.toFixed(3);
+const fmtCost = (value) => { const c = Number(value) || 0; return c <= 0 ? '¥0.00' : c < 0.01 ? '≈¥' + c.toFixed(4) : '≈¥' + c.toFixed(2); };
 const fmtDuration = (seconds) => { const s = Math.max(0, Math.round(Number(seconds) || 0)); return s >= 60 ? `${Math.floor(s / 60)}m${s % 60}s` : `${s}s`; };
 const ago = (ms) => {
   if (!ms) return '';
@@ -189,14 +189,19 @@ async function load() {
     const isActive = d.displayState === 'active';
     if ((d.swarm?.id || null) !== currentSwarmId) { expanded.clear(); currentSwarmId = d.swarm?.id || null; }
 
-    $('auth').textContent = d.authMode === 'API Key' ? 'API' : 'Desktop';
-    $('auth').title = d.authMode || 'Desktop';
+    $('auth').textContent = d.authMode === 'API Key' ? (d.balance?.formatted ? `API · ${d.balance.formatted}` : 'API') : 'Desktop';
+    $('auth').title = d.authMode === 'API Key' && d.balance ? `granted ${d.balance.granted} ${d.balance.currency} · topped_up ${d.balance.toppedUp} ${d.balance.currency}` : (d.authMode || 'Desktop');
     $('dot').className = 'dot ' + (isActive ? 'active' : 'done');
     $('agentState').textContent = isActive ? `${d.runningCount} working` : 'idle';
     $('tokLabel').title = isActive ? '当前已用 Token' : '上次任务 Token';
-    $('costLabel').title = d.authMode === 'API Key' ? '本次消费（估算）' : '参考消费（按 API 价格折算）';
+    const summary = d.summary || {};
+    const summaryDetail = `in ${fmtTok(summary.inputTokens || 0)} · cache ${fmtTok(summary.cacheReadTokens || 0)} · out ${fmtTok(summary.outputTokens || 0)}`;
     $('tokTotal').textContent = fmtTok(d.summary?.totalTokens || 0);
-    $('costTotal').textContent = fmtCost(d.summary?.totalCostUsd || 0);
+    $('tokTotal').title = summaryDetail;
+    const costDetail = `缓存命中 ${summary.cacheHitRate != null ? summary.cacheHitRate + '%' : '—'} · ${summaryDetail}`;
+    $('rightLabel').title = costDetail;
+    $('rightValue').textContent = fmtCost(summary.totalCostCny);
+    $('rightValue').title = costDetail;
 
     if (d.swarm) {
       $('swarmBanner').style.display = 'block';
@@ -212,6 +217,9 @@ async function load() {
       const u = a.usage;
       const tokDetail = u ? `in ${fmtTok(u.inputTokens)} · cache ${fmtTok(u.cacheReadTokens)} · out ${fmtTok(u.outputTokens)}` : '等待统计';
       const total = u?.totalTokens ?? ((Number(u?.inputTokens) || 0) + (Number(u?.cacheReadTokens) || 0) + (Number(u?.outputTokens) || 0));
+      const inputTokens = Number(u?.inputTokens) || 0;
+      const cacheReadTokens = Number(u?.cacheReadTokens) || 0;
+      const cacheHitRate = inputTokens + cacheReadTokens > 0 ? Math.round(cacheReadTokens * 100 / (inputTokens + cacheReadTokens)) : null;
       return `<div class="agent">
         <div class="row">
           <span class="dot ${running ? 'active' : 'done'}"></span>
@@ -220,7 +228,9 @@ async function load() {
           ${a.workspace ? `<span class="pill">${esc(a.workspace)}</span>` : ''}
         </div>
         <div class="meta">
-          <span title="${esc(tokDetail)}">${fmtTok(total)} tok</span><span class="sep">·</span><span>${fmtCost(a.costUsd)}</span>
+          <span title="${esc(tokDetail)}">${fmtTok(total)} tok</span>
+          ${cacheReadTokens > 0 ? `<span class="sep">·</span><span>${cacheHitRate}% cache</span>` : ''}
+          ${a.costCny > 0 ? `<span class="sep">·</span><span>${fmtCost(a.costCny)}</span>` : ''}
           ${a.elapsedSec != null ? `<span class="sep">·</span><span>${fmtDuration(a.elapsedSec)}</span>` : ''}
           <span class="meta-status">${running ? 'working' : (ago(a.finishedAt || a.startedAt) || 'idle')}</span>
         </div>

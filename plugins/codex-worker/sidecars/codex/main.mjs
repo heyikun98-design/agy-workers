@@ -160,9 +160,16 @@ function isRunning(task, now) { const updated=timestamp(task.updatedAt || task.s
 function parseWorkspaces(value) {
   try { const a=typeof value==='string' ? JSON.parse(value) : value; return Array.isArray(a) ? a.map(v => { try { return v.startsWith('file:') ? fileURLToPath(v) : v; } catch { return ''; } }).filter(Boolean).map(v=>resolve(v)) : []; } catch { return []; }
 }
+function inWorkspaces(cwd, workspaces) {
+  if (!workspaces.length) return true;
+  if (!cwd) return false;
+  const target = resolve(cwd);
+  return workspaces.some(ws => target === ws || target.startsWith(`${ws}${sep}`));
+}
 async function getStatus(query = {}, options = {}) {
   const home=options.codexHome || CODEX_HOME, swarmsDir=join(home,'swarms');
   const conversationId=String(query.conversationId || '');
+  const workspaces=parseWorkspaces(query.workspaces);
   const evidence=conversationId ? transcriptEvidence(conversationId, options.appDataDirs || appDataDefaults()) : {ownedSwarmIds:new Set(),rawWorkerTitles:new Set()};
   const now=Date.now();
   const { quota, agents, recentWorkers, unreadable }=await new Logs(home).scan();
@@ -173,13 +180,15 @@ async function getStatus(query = {}, options = {}) {
     for (const s of swarms) if (s.conversationId!==conversationId && s.rootConversationId!==conversationId && !(!s.conversationId && evidence.ownedSwarmIds.has(s.swarmId))) for (const w of Object.values(s.workers || {})) if (w.sessionId) knownOther.add(w.sessionId);
     for (const t of tasks) if (t.conversationId!==conversationId && t.rootConversationId!==conversationId && t.sessionId) knownOther.add(t.sessionId);
   }
-  const matches = s => !conversationId || s.conversationId===conversationId || s.rootConversationId===conversationId || (!s.conversationId && evidence.ownedSwarmIds.has(s.swarmId));
+  const matches = s => conversationId
+    ? (s.conversationId===conversationId || s.rootConversationId===conversationId || (!s.conversationId && evidence.ownedSwarmIds.has(s.swarmId)))
+    : inWorkspaces(s.cwd, workspaces);
   const candidates=swarms.filter(matches).sort((a,b)=>timestamp(b.updatedAt)-timestamp(a.updatedAt));
-  const ownedTasks=tasks.filter(t => t.id==='single' && (!conversationId || t.conversationId===conversationId || t.rootConversationId===conversationId));
+  const ownedTasks=tasks.filter(t => t.id==='single' && (conversationId ? (t.conversationId===conversationId || t.rootConversationId===conversationId) : inWorkspaces(t.cwd, workspaces)));
   const knownOwned=new Set([...ownedTasks.map(t=>t.sessionId), ...candidates.flatMap(s=>Object.values(s.workers||{}).map(w=>w.sessionId))].filter(Boolean));
   const raw=[...(agents||[]).map(a=>({...a,status:'running'})), ...(recentWorkers||[]).map(a=>({...a,status:'ok',updatedAt:a.finishedAt}))].filter(a=> {
     if (!a.isWorker || (a.sessionId && (knownOther.has(a.sessionId) || knownOwned.has(a.sessionId)))) return false;
-    if (!conversationId) return true;
+    if (!conversationId) return inWorkspaces(a.cwd, workspaces);
     return evidence.rawWorkerTitles.has(a.title);
   }).map(a=>({...a,id:a.sessionId || a.title,usage:{totalTokens:a.totalTokens}}));
   const singles=[...ownedTasks.map(t=>({...t,status:isRunning(t,now)?'running':(t.status==='running'?'fail':t.status)})),...raw];

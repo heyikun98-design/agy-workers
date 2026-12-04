@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { estimateCostCny, isPeakBeijing, resolveAuthConfig, fetchApiBalance, getStatus } from '../plugins/dsh-worker/sidecars/dsh/main.mjs';
 
 const CODEX_DISPATCH = fileURLToPath(new URL('../plugins/codex-worker/bin/codex-dispatch.mjs', import.meta.url));
 const DSH_DISPATCH = fileURLToPath(new URL('../plugins/dsh-worker/bin/dsh-dispatch.mjs', import.meta.url));
@@ -44,6 +45,17 @@ function runAsync(cmd, args, opts = {}) {
   });
 }
 
+function makeTestRevision(cwd, message) {
+  const tree = run('git', ['write-tree'], { cwd });
+  assert.equal(tree.code, 0);
+  const parent = run('git', ['rev-parse', '--verify', 'HEAD'], { cwd });
+  const args = ['commit-tree', tree.stdout.trim(), '-m', message];
+  if (parent.code === 0) args.push('-p', parent.stdout.trim());
+  const revision = run('git', args, { cwd });
+  assert.equal(revision.code, 0, revision.stderr);
+  assert.equal(run('git', ['update-ref', 'HEAD', revision.stdout.trim()], { cwd }).code, 0);
+}
+
 function initTempGitRepo(root) {
   const repo = join(root, 'repo');
   mkdirSync(repo, { recursive: true });
@@ -58,7 +70,7 @@ function initTempGitRepo(root) {
   chmodSync(join(repo, 'script.sh'), 0o644);
   writeFileSync(join(repo, 'unrelated.txt'), 'base unrelated\n');
   assert.equal(run('git', ['add', '.'], { cwd: repo }).code, 0);
-  assert.equal(run('git', ['commit', '-m', 'init'], { cwd: repo }).code, 0);
+  makeTestRevision(repo, 'init');
   const baseSha = run('git', ['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim();
   return { repo, baseSha };
 }
@@ -139,7 +151,7 @@ async function testEngine(label, dispatchPath, homeEnvKey) {
     // h. illegal worker commit
     writeFileSync(join(wt1, 'committed-edit.txt'), 'edited via illegal commit\n');
     assert.equal(run('git', ['add', 'committed-edit.txt'], { cwd: wt1 }).code, 0);
-    assert.equal(run('git', ['commit', '-m', 'illegal worker commit'], { cwd: wt1 }).code, 0);
+    makeTestRevision(wt1, 'illegal worker commit');
 
     // Record real index BEFORE snapshot/land/kill
     const realIndexBefore = run('git', ['diff', '--cached', '--name-only'], { cwd: wt1 }).stdout;
@@ -180,7 +192,7 @@ async function testEngine(label, dispatchPath, homeEnvKey) {
     // 7. Main repo HEAD drift guard
     writeFileSync(join(repo, 'unrelated.txt'), 'main moved ahead\n');
     assert.equal(run('git', ['add', 'unrelated.txt'], { cwd: repo }).code, 0);
-    assert.equal(run('git', ['commit', '-m', 'main drift'], { cwd: repo }).code, 0);
+    makeTestRevision(repo, 'main drift');
     const driftRes = run('node', [dispatchPath, 'swarm', 'land', '--swarm', swarmId, '--name', 'w1', '--apply'], { env });
     assert.notEqual(driftRes.code, 0, 'land --apply must refuse HEAD drift without --allow-drift');
     console.log('  [PASS] main HEAD drift blocked by default');
@@ -222,7 +234,7 @@ async function testEngine(label, dispatchPath, homeEnvKey) {
     // 11. Empty commit guard
     assert.equal(run('git', ['reset', '--hard', baseSha], { cwd: repo }).code, 0);
     const { wtPath: wt3 } = addFakeWorktreeWorker(homeDir, swarmId, repo, 'w3', baseSha);
-    assert.equal(run('git', ['commit', '--allow-empty', '-m', 'empty worker commit'], { cwd: wt3 }).code, 0);
+    makeTestRevision(wt3, 'empty worker commit');
     const emptyLand = run('node', [dispatchPath, 'swarm', 'land', '--swarm', swarmId, '--name', 'w3', '--apply'], { env });
     assert.notEqual(emptyLand.code, 0, 'land --apply on empty commit ahead must fail/warn');
     const emptyKill = run('node', [dispatchPath, 'swarm', 'kill', '--swarm', swarmId, '--name', 'w3'], { env });
@@ -252,7 +264,7 @@ async function testEngine(label, dispatchPath, homeEnvKey) {
     writeFileSync(join(repo, 'packages', 'app', 'inside.txt'), 'app base\n');
     writeFileSync(join(repo, 'packages', 'other', 'outside.txt'), 'other base\n');
     assert.equal(run('git', ['add', '.'], { cwd: repo }).code, 0);
-    assert.equal(run('git', ['commit', '-m', 'monorepo dirs'], { cwd: repo }).code, 0);
+    makeTestRevision(repo, 'monorepo dirs');
     const monoBase = run('git', ['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim();
     assert.equal(run('git', ['config', 'diff.noprefix', 'true'], { cwd: repo }).code, 0);
     assert.equal(run('git', ['config', 'diff.mnemonicPrefix', 'true'], { cwd: repo }).code, 0);
@@ -357,6 +369,136 @@ async function testCrossEngineBoardAndConcurrency() {
   }
 }
 
+async function testDshSidecarPlanA() {
+  console.log('\n=== Testing DSH Sidecar Plan A ===');
+  const basePayload = (currency, total, granted, toppedUp) => ({
+    is_available: true,
+    balance_infos: [{ currency, total_balance: String(total), granted_balance: String(granted), topped_up_balance: String(toppedUp) }]
+  });
+  let cnyCalls = 0;
+  const cnyFetch = async () => {
+    cnyCalls++;
+    return { ok: true, json: async () => basePayload('CNY', 12.5, 2.5, 10) };
+  };
+  const cny = await fetchApiBalance({ apiKey: 'verify-cny-key', fetchImpl: cnyFetch });
+  assert.deepEqual(cny, { available: true, currency: 'CNY', total: 12.5, granted: 2.5, toppedUp: 10, formatted: '¥12.50' });
+  assert.deepEqual(await fetchApiBalance({ apiKey: 'verify-cny-key', fetchImpl: cnyFetch }), cny);
+  assert.equal(cnyCalls, 1, 'balance result should be cached for 60 seconds');
+  const realNow = Date.now;
+  try {
+    const now = realNow();
+    Date.now = () => now + 60_001;
+    assert.deepEqual(await fetchApiBalance({ apiKey: 'verify-cny-key', fetchImpl: cnyFetch }), cny);
+    assert.equal(cnyCalls, 2, 'balance cache should expire after 60 seconds');
+  } finally { Date.now = realNow; }
+
+  const usd = await fetchApiBalance({
+    apiKey: 'verify-usd-key',
+    fetchImpl: async () => ({ ok: true, json: async () => basePayload('USD', 3.75, 1, 2.75) })
+  });
+  assert.equal(usd.formatted, '$3.75', 'USD balance should be parsed and formatted');
+  const failed = await fetchApiBalance({ apiKey: 'verify-failure-key', fetchImpl: async () => { throw new Error('offline'); } });
+  assert.equal(failed, null, 'balance failures should quietly return null');
+  console.log('  [PASS] CNY/USD balance parsing, 60s cache, and quiet failure');
+
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-sidecar-plan-a-'));
+  try {
+    const dshHome = join(tmp, 'dsh-home');
+    mkdirSync(dshHome, { recursive: true });
+    writeFileSync(join(dshHome, 'dsh-worker-state.json'), JSON.stringify({ tasks: [{
+      id: 'desktop-status', status: 'completed', startedAt: Date.parse('2026-12-07T01:00:00Z'), updatedAt: Date.now(),
+      usage: { inputTokens: 40, cacheReadTokens: 60, outputTokens: 10 }
+    }] }));
+    const status = await getStatus({}, { dshHome, appDataDirs: [], apiKey: null });
+    assert.equal(status.authMode, 'Desktop');
+    assert.equal(status.summary.cacheHitRate, 60, 'cacheHitRate should use cacheRead / (input + cacheRead)');
+    assert.equal(status.summary.totalCostCny, status.displayedAgents[0].costCny);
+    assert.equal(status.summary.totalCostCny, estimateCostCny({ inputTokens: 40, cacheReadTokens: 60, outputTokens: 10 }, 'flash', Date.parse('2026-12-07T01:00:00Z')));
+    assert.equal(Object.hasOwn(status.summary, 'costUsd'), false);
+    assert.equal(Object.hasOwn(status.summary, 'totalCostUsd'), false);
+    assert.equal(Object.hasOwn(status.displayedAgents[0], 'costUsd'), false);
+    assert.equal(Object.hasOwn(status.displayedAgents[0], 'totalCostUsd'), false);
+    console.log('  [PASS] Desktop status reports cacheHitRate and estimated cost');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function testDshAuthAndCost() {
+  console.log('\n=== Testing DSH auth and CNY costs ===');
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-auth-test-'));
+  const originalKey = process.env.DEEPSEEK_API_KEY;
+  const originalBase = process.env.DEEPSEEK_BASE_URL;
+  try {
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.DEEPSEEK_BASE_URL;
+    const authFile = join(tmp, 'worker-auth.json');
+    assert.equal(resolveAuthConfig(tmp).mode, 'desktop');
+    writeFileSync(authFile, '{invalid');
+    assert.equal(resolveAuthConfig(tmp).mode, 'desktop');
+    writeFileSync(authFile, JSON.stringify({ mode: 'api', apiKey: 'fixture-file-key', baseUrl: 'https://example.invalid/v1' }));
+    assert.deepEqual(resolveAuthConfig(tmp), { mode: 'api', apiKey: 'fixture-file-key', baseUrl: 'https://example.invalid/v1' });
+    const payload = { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '42.50', granted_balance: '2.50', topped_up_balance: '40' }] };
+    const fetchImpl = async (url, options) => {
+      assert.equal(url, 'https://example.invalid/user/balance');
+      assert.equal(options.headers.Authorization, 'Bearer fixture-file-key');
+      return { ok: true, json: async () => payload };
+    };
+    let status = await getStatus({}, { dshHome: tmp, appDataDirs: [], fetchImpl });
+    assert.equal(status.authMode, 'API Key');
+    assert.equal(status.balance.formatted, '¥42.50');
+    writeFileSync(authFile, JSON.stringify({ mode: 'desktop', apiKey: 'fixture-file-key' }));
+    assert.equal(resolveAuthConfig(tmp).mode, 'desktop');
+    status = await getStatus({}, { dshHome: tmp, appDataDirs: [], fetchImpl });
+    assert.equal(status.authMode, 'Desktop');
+    assert.equal(status.balance, null);
+    process.env.DEEPSEEK_API_KEY = 'fixture-env-key';
+    process.env.DEEPSEEK_BASE_URL = 'https://env.invalid';
+    assert.deepEqual(resolveAuthConfig(tmp), { mode: 'api', apiKey: 'fixture-env-key', baseUrl: 'https://env.invalid' });
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.DEEPSEEK_BASE_URL;
+
+    const fakeBin = join(tmp, 'fake-dsh');
+    const observed = join(tmp, 'observed.json');
+    writeFileSync(fakeBin, `#!/usr/bin/env node\nconst fs = require('fs');\nfs.writeFileSync(process.env.OBSERVED, JSON.stringify({ key: process.env.DEEPSEEK_API_KEY === 'fixture-file-key' ? 'file' : process.env.DEEPSEEK_API_KEY === 'fixture-env-key' ? 'env' : 'none', base: process.env.DEEPSEEK_BASE_URL || '', patch: process.argv.some(x => x.endsWith('account-auth.yml')) }));\nconsole.log(JSON.stringify({type:'final', text:'ok'}));\n`);
+    chmodSync(fakeBin, 0o755);
+    const prompt = join(tmp, 'prompt.txt');
+    writeFileSync(prompt, 'test');
+    const env = { DSH_HOME: tmp, DSH_BIN: fakeBin, OBSERVED: observed, DEEPSEEK_API_KEY: '', DEEPSEEK_BASE_URL: '', DSH_PATCH_PATH: '', DSH_USE_ENV_AUTH: '' };
+    const invoke = (extra = {}) => {
+      const result = run('node', [DSH_DISPATCH, 'single', '--cwd', tmp, prompt], { env: { ...env, ...extra } });
+      assert.equal(result.code, 0, result.stderr);
+      assert.ok(!result.stdout.includes('fixture-file-key') && !result.stdout.includes('fixture-env-key'));
+      return JSON.parse(readFileSync(observed, 'utf8'));
+    };
+    assert.deepEqual(invoke(), { key: 'none', base: '', patch: true });
+    writeFileSync(authFile, JSON.stringify({ mode: 'api', apiKey: 'fixture-file-key', baseUrl: 'https://example.invalid/v1' }));
+    assert.deepEqual(invoke(), { key: 'file', base: 'https://example.invalid/v1', patch: false });
+    assert.deepEqual(invoke({ DEEPSEEK_API_KEY: 'fixture-env-key', DEEPSEEK_BASE_URL: 'https://env.invalid' }), { key: 'env', base: 'https://env.invalid', patch: false });
+    writeFileSync(authFile, JSON.stringify({ apiKey: 'fixture-file-key' }));
+    assert.equal(invoke().key, 'file');
+    assert.ok(!readFileSync(join(tmp, 'dsh-worker-state.json'), 'utf8').includes('fixture-file-key'));
+
+    const usage = { inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 };
+    const offPeak = Date.parse('2026-12-07T00:59:59Z');
+    const peak = Date.parse('2026-12-07T01:00:00Z');
+    assert.equal(isPeakBeijing(peak), true);
+    assert.equal(isPeakBeijing(Date.parse('2026-12-07T04:00:00Z')), false);
+    assert.equal(isPeakBeijing(Date.parse('2026-12-07T06:00:00Z')), true);
+    assert.equal(isPeakBeijing(Date.parse('2026-12-07T10:00:00Z')), false);
+    assert.equal(isPeakBeijing(Date.parse('2026-12-06T01:00:00Z')), false);
+    assert.equal(estimateCostCny(usage, 'flash', offPeak), 5.02);
+    assert.equal(estimateCostCny(usage, 'deepseek-flash', peak), 10.04);
+    assert.equal(estimateCostCny(usage, 'deepseek-pro', offPeak), 18.15);
+    assert.equal(estimateCostCny(usage, 'pro', peak), 36.3);
+    console.log('  [PASS] file, Desktop and environment authentication; CNY off-peak and peak prices');
+  } finally {
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = originalKey;
+    if (originalBase === undefined) delete process.env.DEEPSEEK_BASE_URL; else process.env.DEEPSEEK_BASE_URL = originalBase;
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   for (const f of [CODEX_DISPATCH, DSH_DISPATCH, CODEX_MAIN, DSH_MAIN]) {
     const chk = run('node', ['--check', f]);
@@ -368,7 +510,9 @@ async function main() {
   await testEngine('dsh-worker', DSH_DISPATCH, 'DSH_HOME');
   await testCrossEngineBoardAndConcurrency();
   await testCodexMissingProfileFallback();
-  console.log('\nALL v0.1 VERIFICATION TESTS PASSED (32/32)!');
+  await testDshSidecarPlanA();
+  await testDshAuthAndCost();
+  console.log('\nALL v0.1 VERIFICATION TESTS PASSED (including DSH sidecar Plan A)!');
 }
 
 main().catch((err) => {

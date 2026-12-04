@@ -26,6 +26,12 @@ Keep the clone in place for the symlinks to work. Enable the plugins in Antigrav
 - DeepSeek Harness (`dsh`), authenticated through its desktop app or `DEEPSEEK_API_KEY`.
 - Set `CODEX_BIN` or `DSH_BIN` to an executable path to override discovery.
 
+- dsh-worker defaults to Desktop authentication.
+- Set `DEEPSEEK_API_KEY` to use API Key mode (optional `DEEPSEEK_BASE_URL`).
+- Alternatively, put `{"mode":"api","apiKey":"YOUR_API_KEY"}` in `~/.dsh/worker-auth.json`.
+- Set its `mode` to `desktop` to switch back; the environment key takes precedence.
+- API Key mode displays the available API balance in the sidecar.
+
 ## How it works
 
 - Zero custom agents and `disable-model-invocation: true` keep invocation explicit and preserve the standard 1x quota.

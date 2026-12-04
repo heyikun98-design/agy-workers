@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -8,6 +9,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh');
 
 const sessionCache = new Map();
+const balanceCache = new Map();
+const BALANCE_CACHE_MS = 60_000;
 
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -26,25 +29,80 @@ function formatLocalTime(fullTime) {
   return String(fullTime || '').match(/\b(\d{2}:\d{2})/)?.[1] || fullTime;
 }
 
-function isPeakUtc(ms = Date.now()) {
-  const d = new Date(ms);
-  const day = d.getUTCDay();
-  if (day === 0 || day === 6) return false;
-  const h = d.getUTCHours();
-  return (h >= 1 && h < 4) || (h >= 6 && h < 10);
+export function resolveAuthConfig(dshHome) {
+  if (process.env.DEEPSEEK_API_KEY) return { mode: 'api', apiKey: process.env.DEEPSEEK_API_KEY, baseUrl: process.env.DEEPSEEK_BASE_URL || '' };
+  try {
+    const config = JSON.parse(readFileSync(join(dshHome, 'worker-auth.json'), 'utf8'));
+    if (config?.mode === 'desktop') return { mode: 'desktop' };
+    if ((config?.mode === 'api' || !config?.mode) && typeof config?.apiKey === 'string' && config.apiKey) {
+      return { mode: 'api', apiKey: config.apiKey, baseUrl: typeof config.baseUrl === 'string' ? config.baseUrl : '' };
+    }
+  } catch { /* Missing or invalid configuration falls back to Desktop. */ }
+  return { mode: 'desktop' };
 }
 
-function estimateCostUsd(modelOrTier, usage, timestampMs) {
-  if (!usage) return 0;
-  const isPro = String(modelOrTier || '').includes('pro');
-  const mult = isPeakUtc(timestampMs) ? 2 : 1;
-  const hitRate = (isPro ? 0.022 : 0.003) * mult;
-  const missRate = (isPro ? 0.66 : 0.15) * mult;
-  const outRate = (isPro ? 1.98 : 0.60) * mult;
-  const miss = Number(usage.inputTokens || 0);
-  const hit = Number(usage.cacheReadTokens || 0);
-  const out = Number(usage.outputTokens || 0);
-  return (miss * missRate + hit * hitRate + out * outRate) / 1e6;
+export function isPeakBeijing(tsMs = Date.now()) {
+  const date = new Date(tsMs);
+  const day = date.getUTCDay(), hour = date.getUTCHours();
+  return day >= 1 && day <= 5 && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10));
+}
+
+export function estimateCostCny(usage, tierOrModel, tsMs = Date.now()) {
+  const pro = String(tierOrModel || '').toLowerCase().includes('pro');
+  const rates = pro ? [4.5, 0.15, 13.5] : [1, 0.02, 4];
+  return ((Number(usage?.inputTokens) || 0) * rates[0] + (Number(usage?.cacheReadTokens) || 0) * rates[1] + (Number(usage?.outputTokens) || 0) * rates[2]) * (isPeakBeijing(tsMs) ? 2 : 1) / 1e6;
+}
+
+function normalizeBaseUrl(baseUrl) {
+  return String(baseUrl || 'https://api.deepseek.com').trim().replace(/\/+$/, '').replace(/\/v1$/i, '');
+}
+
+function formatBalanceAmount(amount, currency) {
+  const value = Number(amount);
+  const formatted = Number.isFinite(value) ? value.toFixed(2) : '0.00';
+  if (currency === 'CNY') return `¥${formatted}`;
+  if (currency === 'USD') return `$${formatted}`;
+  return `${formatted} ${currency || ''}`.trim();
+}
+
+export async function fetchApiBalance({ apiKey = process.env.DEEPSEEK_API_KEY, baseUrl = process.env.DEEPSEEK_BASE_URL, fetchImpl = globalThis.fetch } = {}) {
+  if (!apiKey || typeof fetchImpl !== 'function') return null;
+  const keyFingerprint = createHash('sha256').update(String(apiKey)).update('\0').update(normalizeBaseUrl(baseUrl)).digest('hex');
+  const cached = balanceCache.get(keyFingerprint);
+  if (cached && Date.now() - cached.at < BALANCE_CACHE_MS) return cached.value;
+
+  let value = null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4000);
+  try {
+    const response = await fetchImpl(`${normalizeBaseUrl(baseUrl)}/user/balance`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      signal: controller.signal
+    });
+    if (response?.ok) {
+      const payload = await response.json();
+      const info = payload?.balance_infos?.[0];
+      if (info && typeof info === 'object') {
+        const currency = String(info.currency || '');
+        const total = Number(info.total_balance);
+        const granted = Number(info.granted_balance);
+        const toppedUp = Number(info.topped_up_balance);
+        if ([total, granted, toppedUp].every(Number.isFinite)) {
+          value = {
+            available: Boolean(payload.is_available), currency, total, granted, toppedUp,
+            formatted: formatBalanceAmount(total, currency)
+          };
+        }
+      }
+    }
+  } catch {
+    // Balance is optional; keep status polling quiet when the endpoint is unavailable.
+  } finally {
+    clearTimeout(timeout);
+  }
+  balanceCache.set(keyFingerprint, { at: Date.now(), value });
+  return value;
 }
 
 const transcriptCache = new Map();
@@ -214,7 +272,7 @@ async function parseSession(entry) {
     }
   }
   const usage = { inputTokens, outputTokens, cacheReadTokens, totalTokens: inputTokens + outputTokens + cacheReadTokens };
-  const info = { id: entry.id, model: model || 'deepseek-flash', effort: effort || 'high', ...usage, costUsd: estimateCostUsd(model || 'deepseek-flash', usage, entry.mtimeMs), updatedAt: entry.mtimeMs };
+  const info = { id: entry.id, model: model || 'deepseek-flash', effort: effort || 'high', ...usage, updatedAt: entry.mtimeMs };
   sessionCache.set(entry.path, { key, info });
   return info;
 }
@@ -231,6 +289,10 @@ export async function getStatus(query = {}, options = {}) {
   for (const w of Object.values(swarmInfo?.data?.workers || {})) if (w.sessionId) knownIds.add(w.sessionId);
   const files = listRecentSessionFiles(join(dshHome, 'sessions'), conversationId ? Infinity : 6).filter(f => !conversationId || knownIds.has(f.id)).slice(0, 6);
   const sessions = await Promise.all(files.map(parseSession));
+  const auth = Object.hasOwn(options, 'apiKey')
+    ? (options.apiKey ? { mode: 'api', apiKey: options.apiKey, baseUrl: options.baseUrl || '' } : { mode: 'desktop' })
+    : resolveAuthConfig(dshHome);
+  const balance = auth.mode === 'api' ? await fetchApiBalance({ apiKey: auth.apiKey, baseUrl: options.baseUrl ?? auth.baseUrl, fetchImpl: options.fetchImpl }) : null;
   const swarmUpdated = timestamp(swarmInfo?.data?.updatedAt);
   const isRunning = t => t.status === 'running' && isPidAlive(t.pid) && now - timestamp(t.updatedAt || t.startedAt) <= 15 * 60_000;
   const latestSingle = tasks.slice().sort((a, b) => timestamp(b.updatedAt || b.finishedAt || b.startedAt) - timestamp(a.updatedAt || a.finishedAt || a.startedAt))[0];
@@ -252,7 +314,6 @@ export async function getStatus(query = {}, options = {}) {
     const workers = Object.values(swarmInfo.data.workers || {}).map((w) => {
       const stale = w.state === 'working' && now - timestamp(w.updatedAt || w.startedAt) > 15 * 60_000;
       const running = w.state === 'working' && !stale && Number.isInteger(w.pid) && isPidAlive(w.pid);
-      const costUsd = estimateCostUsd(w.tier === 'pro' ? 'deepseek-v4-pro' : 'deepseek-flash', w.usage, w.finishedAt || w.updatedAt || now);
       return {
         id: w.name,
         title: `@${w.name}`,
@@ -262,10 +323,11 @@ export async function getStatus(query = {}, options = {}) {
         workspace: w.workspace,
         status: running ? 'running' : (w.state === 'working' ? 'waiting' : w.state),
         usage: w.usage,
-        costUsd,
         elapsedSec: w.elapsedSec,
         startedAt: w.startedAt,
-        finishedAt: w.finishedAt || w.updatedAt
+        finishedAt: w.finishedAt,
+        updatedAt: w.updatedAt,
+        model: w.model
       };
     });
     const active = workers.filter((w) => w.status === 'running');
@@ -276,23 +338,31 @@ export async function getStatus(query = {}, options = {}) {
     displayState = running ? 'active' : 'last';
     displayedAgents = [{
       ...selectedSingle,
-      status: running ? 'running' : (selectedSingle.status === 'running' ? 'waiting' : selectedSingle.status),
-      costUsd: estimateCostUsd(selectedSingle.tier === 'pro' ? 'deepseek-v4-pro' : 'deepseek-flash', selectedSingle.usage, selectedSingle.finishedAt || selectedSingle.startedAt || now)
+      status: running ? 'running' : (selectedSingle.status === 'running' ? 'waiting' : selectedSingle.status)
     }];
   }
 
+  displayedAgents = displayedAgents.map(a => ({ ...a, costCny: estimateCostCny(a.usage, a.tier === 'pro' ? 'pro' : (a.model || a.tier), timestamp(a.startedAt || a.finishedAt || a.updatedAt) || now) }));
+  const totalCostCny = displayedAgents.reduce((sum, a) => sum + a.costCny, 0);
   const runningCount = displayedAgents.filter((a) => a.status === 'running').length;
-  const totalTokens = displayedAgents.reduce((acc, a) => acc + Number(a.usage?.totalTokens || 0), 0);
-  const totalCostUsd = displayedAgents.reduce((acc, a) => acc + Number(a.costUsd || 0), 0);
+  const usageSummary = displayedAgents.reduce((acc, a) => {
+    acc.inputTokens += Number(a.usage?.inputTokens || 0);
+    acc.cacheReadTokens += Number(a.usage?.cacheReadTokens || 0);
+    acc.outputTokens += Number(a.usage?.outputTokens || 0);
+    return acc;
+  }, { inputTokens: 0, cacheReadTokens: 0, outputTokens: 0 });
+  const totalTokens = usageSummary.inputTokens + usageSummary.cacheReadTokens + usageSummary.outputTokens;
+  const cacheDenominator = usageSummary.inputTokens + usageSummary.cacheReadTokens;
 
   return {
-    authMode: process.env.DEEPSEEK_API_KEY ? 'API Key' : 'Desktop',
+    authMode: auth.mode === 'api' ? 'API Key' : 'Desktop',
     displayState,
     runningCount,
     swarm: swarmMeta,
     displayedAgents,
     boardPosts,
-    summary: { totalTokens, totalCostUsd },
+    summary: { totalTokens, ...usageSummary, totalCostCny, cacheHitRate: cacheDenominator > 0 ? Math.round(usageSummary.cacheReadTokens * 100 / cacheDenominator) : null },
+    balance,
     sessions,
     updatedAt: new Date().toISOString()
   };

@@ -26,6 +26,12 @@ git clone https://github.com/heyikun98-design/agy-workers.git agy-workers && mkd
 - DeepSeek Harness（`dsh`），通过桌面应用登录或使用 `DEEPSEEK_API_KEY`。
 - 可通过 `CODEX_BIN` 或 `DSH_BIN` 指定可执行文件路径，覆盖自动查找。
 
+- dsh-worker 默认使用 Desktop 认证。
+- 设置 `DEEPSEEK_API_KEY` 可切换 API Key 模式（可选 `DEEPSEEK_BASE_URL`）。
+- 也可在 `~/.dsh/worker-auth.json` 中填写 `{"mode":"api","apiKey":"YOUR_API_KEY"}`。
+- 将文件的 `mode` 设为 `desktop` 可切回；环境变量密钥优先。
+- API Key 模式会在侧栏显示可用 API 余额。
+
 ## 工程要点
 
 - 零自定义 agent，配合 `disable-model-invocation: true`，仅在显式调用时运行，并保留标准 1x 配额。

@@ -18,6 +18,18 @@ const CURRENT_SWARM_FILE = join(SWARMS_DIR, 'current.json');
 const VALID_TIERS = new Set(['flash', 'pro']);
 const VALID_EFFORTS = new Set(['low', 'high', 'max']);
 
+function resolveAuthConfig(dshHome) {
+  if (process.env.DEEPSEEK_API_KEY) return { mode: 'api', apiKey: process.env.DEEPSEEK_API_KEY, baseUrl: process.env.DEEPSEEK_BASE_URL || '' };
+  try {
+    const config = JSON.parse(readFileSync(join(dshHome, 'worker-auth.json'), 'utf8'));
+    if (config?.mode === 'desktop') return { mode: 'desktop' };
+    if ((config?.mode === 'api' || !config?.mode) && typeof config?.apiKey === 'string' && config.apiKey) {
+      return { mode: 'api', apiKey: config.apiKey, baseUrl: typeof config.baseUrl === 'string' ? config.baseUrl : '' };
+    }
+  } catch { /* Missing or invalid configuration falls back to Desktop. */ }
+  return { mode: 'desktop' };
+}
+
 function findDshBin() {
   if (process.env.DSH_BIN && existsSync(process.env.DSH_BIN)) return process.env.DSH_BIN;
   try {
@@ -47,7 +59,7 @@ function resolvePatches(extraPatches = [], effort = '', tier = 'flash') {
   const patches = [];
   if (process.env.DSH_PATCH_PATH) {
     patches.push(process.env.DSH_PATCH_PATH);
-  } else if (!process.env.DEEPSEEK_API_KEY && process.env.DSH_USE_ENV_AUTH !== '1') {
+  } else if (resolveAuthConfig(DSH_HOME).mode !== 'api' && process.env.DSH_USE_ENV_AUTH !== '1') {
     if (existsSync(DEFAULT_AUTH_PATCH)) patches.push(DEFAULT_AUTH_PATCH);
   }
   const normalizedTier = tier || 'flash';
@@ -142,7 +154,15 @@ function runSingleDsh({
     args.push('-');
 
     const startMs = Date.now();
-    const child = spawn(dshBin, args, { cwd, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const auth = resolveAuthConfig(DSH_HOME);
+    const env = { ...process.env };
+    if (auth.mode === 'api') {
+      env.DEEPSEEK_API_KEY = auth.apiKey;
+      if (auth.baseUrl) env.DEEPSEEK_BASE_URL = auth.baseUrl;
+      else delete env.DEEPSEEK_BASE_URL;
+    }
+    const redact = (value) => auth.mode === 'api' ? String(value).split(auth.apiKey).join('[REDACTED]') : String(value);
+    const child = spawn(dshBin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
 
     let rawStdout = '';
     let lineBuf = '';
@@ -168,7 +188,7 @@ function runSingleDsh({
       let ev;
       try { ev = JSON.parse(s); } catch { return; }
       if (ev.type === 'session' && ev.sessionId) {
-        resolvedSessionId = ev.sessionId;
+        resolvedSessionId = redact(ev.sessionId);
         if (onProgress) onProgress({ sessionId: resolvedSessionId, usage: { ...usage } });
       } else if (ev.type === 'text' && typeof ev.text === 'string') {
         textChunks.push(ev.text);
@@ -180,7 +200,7 @@ function runSingleDsh({
         usage.steps += 1;
         if (onProgress) onProgress({ sessionId: resolvedSessionId, usage: { ...usage } });
       } else if (ev.type === 'final') {
-        if (ev.sessionId) resolvedSessionId = ev.sessionId;
+        if (ev.sessionId) resolvedSessionId = redact(ev.sessionId);
         if (typeof ev.text === 'string') finalText = ev.text;
         if (ev.reason?.kind === 'error') finalError = ev.reason?.error?.message || 'dsh returned error';
       }
@@ -217,8 +237,8 @@ function runSingleDsh({
       resolvePromise({
         exitCode: effectiveCode,
         elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1),
-        stdout: truncateText(outputText, maxChars, label),
-        stderrTail: errLines.slice(-18).join('\n'),
+        stdout: truncateText(redact(outputText), maxChars, label),
+        stderrTail: redact(errLines.slice(-18).join('\n')),
         sessionId: resolvedSessionId,
         usage,
         timedOut
