@@ -1,0 +1,14 @@
+{
+  "name": "agy-workers benchmark", "repeats": 3,
+  "groups": [
+    { "id": "A", "ref": "HEAD", "skillVersion": "native", "args": ["--disable-slash-commands"] },
+    { "id": "B", "ref": "db21dfb", "skillVersion": "old", "args": [] },
+    { "id": "C", "ref": "4f17032", "skillVersion": "new", "args": [] }
+  ],
+  "scenarios": [
+    { "id": "bugfix", "prompt": "Find and fix a reproducible bug in the worker dispatch logic. Add a focused regression test and run it. Explain the change." },
+    { "id": "multi-file", "prompt": "Improve worker dispatch error reporting consistently across the relevant worker implementations and their documentation. Run relevant checks." },
+    { "id": "diagnosis", "prompt": "Investigate how worker session IDs are propagated and identify a concrete failure mode. Cite code locations and propose a minimal fix; do not modify files." },
+    { "id": "swarm", "prompt": "Use the available worker workflow to independently inspect dispatch and result handling, then integrate findings into a concise review with file references." }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "name": "pilot bugfix",
+  "repeats": 1,
+  "baseRef": "4f17032",
+  "groups": [
+    {
+      "id": "A",
+      "skillVersion": "native",
+      "args": [
+        "--disable-slash-commands"
+      ]
+    },
+    {
+      "id": "B",
+      "skillVersion": "old",
+      "skillRef": "db21dfb",
+      "args": []
+    },
+    {
+      "id": "C",
+      "skillVersion": "new",
+      "skillRef": "4f17032",
+      "args": []
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "dsh-cache-write-bugfix",
+      "prompt": "Fix the cacheWriteTokens accounting bug in plugins/dsh-worker/sidecars/dsh/main.mjs: include cache writes in totalTokens and the cacheHitRate denominator, and charge cache writes at the uncached input rate in estimateCostCny. Add a regression test in tests/verify.mjs. Limit changes to these two files; do not create commits.",
+      "acceptanceChecks": [
+        "node --check plugins/dsh-worker/sidecars/dsh/main.mjs",
+        "node tests/verify.mjs",
+        "node --input-type=module -e 'import {getStatus} from '\\''./plugins/dsh-worker/sidecars/dsh/main.mjs'\\''; import assert from '\\''node:assert/strict'\\''; import {mkdtempSync,writeFileSync,rmSync} from '\\''node:fs'\\''; import {tmpdir} from '\\''node:os'\\''; import {join} from '\\''node:path'\\''; const dir=mkdtempSync(join(tmpdir(),'\\''pilot-check-'\\'')); try { const u={inputTokens:40,cacheReadTokens:60,cacheWriteTokens:20,outputTokens:10}; writeFileSync(join(dir,'\\''dsh-worker-state.json'\\''),JSON.stringify({tasks:[{status:'\\''completed'\\'',usage:u}]})); const s=(await getStatus({},{dshHome:dir,appDataDirs:[],apiKey:null})).summary; assert.equal(s.totalTokens,u.inputTokens+u.cacheReadTokens+u.cacheWriteTokens+u.outputTokens); } finally { rmSync(dir,{recursive:true,force:true}) }'",
+        "node --input-type=module -e 'import {getStatus} from '\\''./plugins/dsh-worker/sidecars/dsh/main.mjs'\\''; import assert from '\\''node:assert/strict'\\''; import {mkdtempSync,writeFileSync,rmSync} from '\\''node:fs'\\''; import {tmpdir} from '\\''node:os'\\''; import {join} from '\\''node:path'\\''; const dir=mkdtempSync(join(tmpdir(),'\\''pilot-check-'\\'')); try { const u={inputTokens:40,cacheReadTokens:60,cacheWriteTokens:20,outputTokens:10}; writeFileSync(join(dir,'\\''dsh-worker-state.json'\\''),JSON.stringify({tasks:[{status:'\\''completed'\\'',usage:u}]})); const s=(await getStatus({},{dshHome:dir,appDataDirs:[],apiKey:null})).summary; assert.equal(s.cacheHitRate,Math.round(100*u.cacheReadTokens/(u.inputTokens+u.cacheReadTokens+u.cacheWriteTokens))); } finally { rmSync(dir,{recursive:true,force:true}) }'",
+        "node --input-type=module -e 'import {estimateCostCny} from '\\''./plugins/dsh-worker/sidecars/dsh/main.mjs'\\''; import assert from '\\''node:assert/strict'\\''; const t=0, u={inputTokens:100,cacheReadTokens:60,outputTokens:20}, write=500000; const without=estimateCostCny(u,'\\''flash'\\'',t); const withWrite=estimateCostCny({...u,cacheWriteTokens:write},'\\''flash'\\'',t); const withInput=estimateCostCny({...u,inputTokens:u.inputTokens+write},'\\''flash'\\'',t); assert.ok(Math.abs((withWrite-without)-(withInput-without)) < 1e-12); assert.ok(withWrite > without);'",
+        "node --input-type=module -e \"import {execFileSync} from 'node:child_process'; import assert from 'node:assert/strict'; const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim(); const f=[...new Set((git('diff','--name-only','HEAD')+'\\n'+git('ls-files','--others','--exclude-standard')).split('\\n').filter(Boolean))]; assert.ok(f.includes('plugins/dsh-worker/sidecars/dsh/main.mjs') && f.includes('tests/verify.mjs') && f.every(x=>['plugins/dsh-worker/sidecars/dsh/main.mjs','tests/verify.mjs'].includes(x))); assert.equal(git('rev-list','--count','4f17032..HEAD'),'0')\""
+      ]
+    }
+  ]
+}
