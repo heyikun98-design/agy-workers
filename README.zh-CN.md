@@ -1,55 +1,115 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-# agy-workers
+<p align="center"><img src="assets/logo.svg" width="480" alt="agy-workers"></p>
 
-轻量级 Antigravity 插件，将任务交给本地 Codex CLI 和 DeepSeek Harness（`dsh`）。支持单工和原生风格的 Swarm，提供共享留言板、独立 Git worktree、安全的 land 和 kill 回执，以及极简 Sidecar 面板。不使用自定义 agent，保留标准 1x 配额。
+<p align="center"><strong>Delegate more. Consume less.</strong><br>多委派，少消耗。</p>
+<p align="center">
+<img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-blue"> <img alt="Antigravity 插件" src="https://img.shields.io/badge/Antigravity-Plugins-654dd4"> <img alt="Codex CLI" src="https://img.shields.io/badge/worker-Codex%20CLI-167d68"> <img alt="DeepSeek Harness" src="https://img.shields.io/badge/worker-DeepSeek%20Harness-167d68"> <img alt="0 自定义 Agent / 1x 配额" src="https://img.shields.io/badge/0%20Custom%20Agents-1x%20Quota-405573">
+</p>
 
-## 使用
+Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh`）Worker 负责调查、实现和测试。既可运行单个 Worker，也可通过共享留言板和独立 Git worktree 协调并行工作。不使用自定义 Agent，保留标准 1x 配额。
 
-- **单工：** 输入 `/codex-worker` 或 `/dsh-worker`，用自然语言描述任务。
-- **多工 Swarm：** 输入 `/swarm /codex-worker` 或 `/swarm /dsh-worker`，再描述任务。子工并行执行、共享 `board.md`，写入任务使用独立 worktree。
+## 为什么选择 agy-workers？
 
-## 安装
+让 Antigravity 继续负责调度，将执行工作交给适合任务的引擎。Worker 返回精简的验收证据；持久 Swarm 支持并行协作、显式落地和安全清理。Token 节省取决于具体任务，不能保证。
 
-克隆仓库并将两套插件软链到 Antigravity 插件目录：
+![架构：调度、Worker、单工或并行执行与验收](assets/architecture.svg)
 
-```sh
-git clone https://github.com/heyikun98-design/agy-workers.git agy-workers && mkdir -p ~/.gemini/config/plugins && ln -s "$(pwd -P)/agy-workers/plugins/codex-worker" ~/.gemini/config/plugins/codex-worker && ln -s "$(pwd -P)/agy-workers/plugins/dsh-worker" ~/.gemini/config/plugins/dsh-worker
-```
+## 5 分钟快速开始
 
-请保留克隆目录，以免软链失效。在 Antigravity 的 **Customizations → Installed** 中启用插件。也可以将两个插件目录分别复制到相同目标路径；若目标已存在，请先处理。
+1. 安装 Node.js 20+、Git 和至少一个已认证的 Worker 引擎（见下方配置），然后克隆并安装：
+
+   ```sh
+   git clone https://github.com/heyikun98-design/agy-workers.git
+   cd agy-workers
+   bash scripts/install.sh
+   ```
+
+   也可手动创建软链接（保留克隆目录；目标已存在时请先处理）：
+
+   ```sh
+   mkdir -p ~/.gemini/config/plugins
+   ln -s "$(pwd -P)/plugins/codex-worker" ~/.gemini/config/plugins/codex-worker
+   ln -s "$(pwd -P)/plugins/dsh-worker" ~/.gemini/config/plugins/dsh-worker
+   ```
+
+2. 在 Antigravity 的 **Customizations → Installed** 中启用插件，然后检查环境：
+
+   ```sh
+   bash scripts/doctor.sh
+   ```
+
+3. 在项目的 Antigravity 对话中试用以下任一指令：
+
+   ```text
+   /codex-worker 找出并修复失败的测试，运行相关检查。
+   /dsh-worker 检查项目中的一个小问题，并提出经过测试的修复。
+   /swarm /codex-worker 并行独立审查 API 和测试，报告发现并附上文件位置。
+   ```
+
+卸载插件时，在克隆目录运行 `bash scripts/uninstall.sh`。用户凭据和引擎数据会保留。
+
+## 初步基准测试结果
+
+在 `4f17032` 的三个场景中（每组各运行一次），新 Skill 均通过验收。两个已完成的 stream-json 场景中，AGY 未缓存输入平均比原生方案**减少 51.8%**，但其中一个场景的全系统 Token **增加 88.2%**。结果不能作为普遍性能估计，也未确立真实账号额度节省比例。本地并发污染了额度观察；即使没有本地并发，也不能保证额度归因干净。缓存写入数据不可用，历史跑次包含嵌套 Seatbelt 重试，第四个场景因 429 延后。完整结果与复现命令见[初步报告](benchmarks/PRELIMINARY_RESULTS.md)。
+
+## Demo 演示流程
+
+1. 在项目对话中派工：`/codex-worker 修复失败的测试并运行相关检查。` 并行任务可用 `/swarm /codex-worker` 分配互不重叠的工作。
+2. 检查结构化 YAML 回执中的状态、证据及 Worker 或 worktree 信息；先处理阻塞或失败。
+3. 对写入型 Swarm，审查导出改动后再使用 `land --apply`，并检查落地回执。
+4. 在集成工作区运行 `node tests/verify.mjs` 和任务相关检查。
+
+## 方案对比
+
+| 方案 | 主要关注点 | 实际区别 |
+| --- | --- | --- |
+| 原生 AGY | 内置调度与 Agent | 无需配置外部 Worker；执行与配额行为遵循原生工作流。 |
+| MCP 层加速（如 agy-fast） | 更快或更高效地访问工具 | 面向工具层；范围与能力取决于具体集成。 |
+| 单引擎封装 | 委派给一个外部引擎 | 引擎选择较少；Swarm 和安全能力取决于具体封装。 |
+| agy-workers | 委派给 Codex 或 dsh，可选 Swarm | 提供共享留言板、隔离写入 worktree、审查和显式落地；需要配置本地引擎。 |
+
+## 3 个典型场景
+
+- **定点修复：** 把范围明确的 bug 和相关测试交给单个 Worker。
+- **并行审查：** 用 Swarm 拆分互不依赖的只读审查，再对照发现。
+- **独立实现：** 把不重叠的路径分给写入 Worker，检查导出结果、落地并运行集成检查。
 
 ## 依赖与配置
 
-- Node.js 20 或更高版本，以及 Git。
-- 已安装并登录的 Codex CLI。可选地将需要的 `examples/codex-profiles/*.config.toml` 复制到 `~/.codex/`（或 `$CODEX_HOME/`）；对应文件不存在时自动使用 Codex 默认配置。
-- DeepSeek Harness（`dsh`），通过桌面应用登录或使用 `DEEPSEEK_API_KEY`。
-- 可通过 `CODEX_BIN` 或 `DSH_BIN` 指定可执行文件路径，覆盖自动查找。
+- Node.js **20 或更高版本**、Git，以及支持插件的 Antigravity。
+- 安装并登录 Codex CLI。可选地将 [`examples/codex-profiles/`](examples/codex-profiles/) 中需要的文件复制到 `~/.codex/` 或 `$CODEX_HOME/`；缺少对应 profile 时回退到 Codex 默认配置。
+- 安装 DeepSeek Harness（`dsh`）。dsh-worker 默认使用 Desktop 认证。设置 `DEEPSEEK_API_KEY` 可使用 API Key 模式（可选 `DEEPSEEK_BASE_URL`）；也可在 `~/.dsh/worker-auth.json` 中写入 `{"mode":"api","apiKey":"YOUR_API_KEY"}`。将文件的 `mode` 设为 `desktop` 可切回；环境变量密钥优先。API Key 模式会在 Sidecar 显示可用 API 余额。
+- 设置 `CODEX_BIN` 或 `DSH_BIN` 为可执行文件路径，可覆盖自动查找。
 
-- dsh-worker 默认使用 Desktop 认证。
-- 设置 `DEEPSEEK_API_KEY` 可切换 API Key 模式（可选 `DEEPSEEK_BASE_URL`）。
-- 也可在 `~/.dsh/worker-auth.json` 中填写 `{"mode":"api","apiKey":"YOUR_API_KEY"}`。
-- 将文件的 `mode` 设为 `desktop` 可切回；环境变量密钥优先。
-- API Key 模式会在侧栏显示可用 API 余额。
+## 工作原理与安全
 
-## 工程要点
+- **零自定义 Agent：** 使用 `disable-model-invocation: true`，仅在显式调用时运行，保留标准 1x 配额。
+- 快照使用临时 `GIT_INDEX_FILE`，不改动用户的 Git 暂存区。写入型 Swarm Worker 从 HEAD 检出独立 worktree，不包含主工作区未提交的改动。
+- 先审查导出的快照，再使用 `land --apply`。默认 `kill` 会利用落地回执检查并保护未落地工作；`--force` 会放弃保护。若已落地但清理失败，不要重复 land。
+- 用 `--board` 指定同一个绝对路径留言板，可跨引擎协作。验收按风险分级：小改检查范围和证据，常规改动审查关键 diff，高风险改动独立复验。
+- 命令、回执和清理细节见 [Codex Worker skill](plugins/codex-worker/skills/codex-worker/SKILL.md) 与 [dsh Worker skill](plugins/dsh-worker/skills/dsh-worker/SKILL.md)。
 
-- 零自定义 agent，配合 `disable-model-invocation: true`，仅在显式调用时运行，并保留标准 1x 配额。
-- 快照使用临时 `GIT_INDEX_FILE`，不改动用户的 Git 暂存区。
-- `land` 先导出，显式指定 `--apply` 后才应用；回执和默认 `kill` 检查保护未落地工作。`--force` 会放弃这一保护。
-- 两个引擎可通过 `--board` 指向同一个绝对路径，分享 `board.md`。
-- 原生 Sidecar 以极简无框面板展示状态。
+## 故障排查 / 常见问题
+
+- **找不到插件？** 检查软链接或副本，在 **Customizations → Installed** 启用，并运行 `bash scripts/doctor.sh`。使用软链接时需保留克隆目录。
+- **找不到引擎或认证失败？** 检查对应 CLI 和登录状态，或按上文配置 `CODEX_BIN` / `DSH_BIN` 与 dsh 认证。
+- **为什么 land 或 kill 被拒绝？** 检查回执、worktree 改动、提交和主工作区冲突。确认愿意丢弃未落地工作前不要强制清理。可按 skill 的 `prune --dry-run` 说明预览过期 worktree 清理。
+- **macOS 出现 exit 71 或 `status: blocked`？** 嵌套的 Seatbelt 沙盒可能阻止 Codex 启动。请在外层沙盒之外运行 Worker，或切换到能够启动所需沙盒的环境；重试前先检查回执。
+- **1x 是否意味着所有用量免费？** 不是。外部引擎有各自的用量与计费方式；试跑也尚未确立账号额度节省比例。
 
 ## 环境与隐私
 
-目前主要在 macOS 上测试。创建 worktree 会执行 checkout，可能触发 Git checkout hooks。任务输出、留言板、补丁和 worktree 内容可能包含敏感信息。输出被截断时，完整文本保存在系统临时目录的 `codex-worker-logs/` 或 `dsh-worker-logs/` 下；不再需要时请删除。
+目前主要在 macOS 上测试。创建 worktree 时的 checkout 可能触发 Git checkout hooks。任务、留言板、补丁、worktree 和发送给 Worker 服务提供方的请求可能包含敏感信息。输出被截断时，完整文本保存在系统临时目录的 `codex-worker-logs/` 或 `dsh-worker-logs/` 下；不再需要时请删除。
 
-Swarm 状态和留言板默认保存在 `~/.codex/swarms/` 和 `~/.dsh/swarms/`（或相应的自定义 home）。删除过期 swarm 目录前，请先落地或明确放弃工作并用 `kill` 清理；另行检查保存在其他位置的共享留言板。各插件 skill 说明了如何使用 `prune --dry-run` 预览过期 worktree 清理。
+Swarm 状态和留言板默认保存在 `~/.codex/swarms/` 和 `~/.dsh/swarms/`（或相应的自定义 home）。删除过期 swarm 目录前，请先落地或明确放弃工作并用 `kill` 清理；另行检查保存在其他位置的共享留言板。
 
-运行仓库验证：
+## 验证
 
 ```sh
 node tests/verify.mjs
 ```
 
-[MIT License](LICENSE)
+## 参与贡献 / 许可证
+
+欢迎贡献和提交问题。提交改动前请运行上述验证命令。本项目使用 [MIT 许可证](LICENSE)。

@@ -1,55 +1,115 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-# agy-workers
+<p align="center"><img src="assets/logo.svg" width="480" alt="agy-workers"></p>
 
-Lightweight Antigravity plugins for delegating tasks to the local Codex CLI and DeepSeek Harness (`dsh`). Use single-shot workers or native-style Swarms with a shared board, isolated Git worktrees, safe land and kill receipts, and minimalist Sidecar panels. No custom agents are used, preserving the standard 1x quota.
+<p align="center"><strong>Delegate more. Consume less.</strong></p>
+<p align="center">
+<img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"> <img alt="Antigravity Plugins" src="https://img.shields.io/badge/Antigravity-Plugins-654dd4"> <img alt="Codex CLI" src="https://img.shields.io/badge/worker-Codex%20CLI-167d68"> <img alt="DeepSeek Harness" src="https://img.shields.io/badge/worker-DeepSeek%20Harness-167d68"> <img alt="0 Custom Agents / 1x Quota" src="https://img.shields.io/badge/0%20Custom%20Agents-1x%20Quota-405573">
+</p>
 
-## Use
+Antigravity plans and verifies; local Codex CLI or DeepSeek Harness (`dsh`) workers investigate, implement, and test. Run one worker or coordinate parallel workers with a shared board and isolated Git worktrees. No custom agents are used, preserving the standard 1x quota.
 
-- **Single-shot:** `/codex-worker` or `/dsh-worker`, followed by a task in natural language.
-- **Multi-agent Swarm:** `/swarm /codex-worker` or `/swarm /dsh-worker`, followed by a task. Workers run in parallel, share `board.md`, and use independent worktrees for writing.
+## Why agy-workers?
 
-## Install
+Keep orchestration in Antigravity while delegating execution to the engine that fits the task. Workers return concise evidence for review; persistent swarms support parallel work, explicit landing, and safe cleanup. Token savings depend on the workload and are not guaranteed.
 
-Clone and symlink both plugins into Antigravity's plugin directory:
+![Architecture: orchestration, workers, single or parallel execution, and verification](assets/architecture.svg)
 
-```sh
-git clone https://github.com/heyikun98-design/agy-workers.git agy-workers && mkdir -p ~/.gemini/config/plugins && ln -s "$(pwd -P)/agy-workers/plugins/codex-worker" ~/.gemini/config/plugins/codex-worker && ln -s "$(pwd -P)/agy-workers/plugins/dsh-worker" ~/.gemini/config/plugins/dsh-worker
-```
+## 5-Minute Quick Start
 
-Keep the clone in place for the symlinks to work. Enable the plugins in Antigravity **Customizations → Installed**. Alternatively, copy each plugin directory to the same destination. Existing destination directories must be handled before installing.
+1. Install Node.js 20+, Git, and at least one authenticated worker engine (see configuration below), then clone and install:
 
-## Requirements and configuration
+   ```sh
+   git clone https://github.com/heyikun98-design/agy-workers.git
+   cd agy-workers
+   bash scripts/install.sh
+   ```
 
-- Node.js 20 or later and Git.
-- Codex CLI, installed and logged in. Optionally copy the desired `examples/codex-profiles/*.config.toml` files to `~/.codex/` (or `$CODEX_HOME/`). Missing profile files fall back to the default Codex configuration.
-- DeepSeek Harness (`dsh`), authenticated through its desktop app or `DEEPSEEK_API_KEY`.
+   Manual symlink alternative (keep the clone in place; resolve existing destinations first):
+
+   ```sh
+   mkdir -p ~/.gemini/config/plugins
+   ln -s "$(pwd -P)/plugins/codex-worker" ~/.gemini/config/plugins/codex-worker
+   ln -s "$(pwd -P)/plugins/dsh-worker" ~/.gemini/config/plugins/dsh-worker
+   ```
+
+2. In Antigravity, enable the plugins under **Customizations → Installed**. Check your setup:
+
+   ```sh
+   bash scripts/doctor.sh
+   ```
+
+3. In an Antigravity conversation opened on your project, try one of these:
+
+   ```text
+   /codex-worker Find and fix the failing test; run the relevant checks.
+   /dsh-worker Review this project for a small bug and propose a tested fix.
+   /swarm /codex-worker Independently review the API and tests, then report findings with file references.
+   ```
+
+To remove the installed plugins, run `bash scripts/uninstall.sh` from the clone. User credentials and engine data are retained.
+
+## Preliminary Benchmark Results
+
+Across three scenarios at `4f17032` (one run per group), the new Skill passed all checks. In the two completed stream-json scenarios, mean AGY uncached input fell **51.8% vs native**, while one scenario used **88.2% more system tokens**. These are not general performance estimates or established account quota savings. Local concurrency contaminated quota observations; even without it, clean quota attribution is not guaranteed. Cache writes were unavailable, historical runs included nested Seatbelt retries, and a fourth scenario was deferred after a 429. See the [preliminary report](benchmarks/PRELIMINARY_RESULTS.md) for all results and reproduction commands.
+
+## Demo Walkthrough
+
+1. In a project conversation, dispatch `/codex-worker Fix the failing test and run relevant checks.` For parallel work, use `/swarm /codex-worker` with distinct assignments.
+2. Inspect the structured YAML receipt for status, evidence, and any worker or worktree details. Resolve blocked or failed work before proceeding.
+3. For a writing swarm, review the exported changes and use `land --apply` only after review; inspect the landing receipt.
+4. Run `node tests/verify.mjs` and any task-specific checks in the integration workspace.
+
+## How It Compares
+
+| Approach | Main focus | Practical distinction |
+| --- | --- | --- |
+| Native AGY | Built-in orchestration and agents | No external worker setup; execution and quota behavior follow the native workflow. |
+| MCP acceleration (e.g. agy-fast) | Faster or more efficient tool access | Addresses the tool layer; scope and capabilities depend on the integration. |
+| Single-engine wrapper | Delegate to one external engine | Fewer engine choices; swarm and safety features depend on the wrapper. |
+| agy-workers | Delegate to Codex or dsh with optional swarms | Shared board, isolated writing worktrees, review and explicit landing; requires local engine setup. |
+
+## 3 Typical Scenarios
+
+- **Focused fix:** delegate a bounded bug and its relevant tests to one worker.
+- **Parallel review:** split independent read-only reviews across a swarm and compare findings.
+- **Independent implementation:** assign non-overlapping paths to writing workers, inspect their exports, land, and run integration checks.
+
+## Requirements & Configuration
+
+- Node.js **20 or later** and Git; Antigravity with plugin support.
+- Install and log in to Codex CLI. Optionally copy desired files from [`examples/codex-profiles/`](examples/codex-profiles/) to `~/.codex/` or `$CODEX_HOME/`; missing profiles fall back to the default Codex configuration.
+- Install DeepSeek Harness (`dsh`). dsh-worker defaults to Desktop authentication. Set `DEEPSEEK_API_KEY` for API Key mode (optionally `DEEPSEEK_BASE_URL`), or put `{"mode":"api","apiKey":"YOUR_API_KEY"}` in `~/.dsh/worker-auth.json`. Set its `mode` to `desktop` to switch back; the environment key takes precedence. API Key mode displays available API balance in the sidecar.
 - Set `CODEX_BIN` or `DSH_BIN` to an executable path to override discovery.
 
-- dsh-worker defaults to Desktop authentication.
-- Set `DEEPSEEK_API_KEY` to use API Key mode (optional `DEEPSEEK_BASE_URL`).
-- Alternatively, put `{"mode":"api","apiKey":"YOUR_API_KEY"}` in `~/.dsh/worker-auth.json`.
-- Set its `mode` to `desktop` to switch back; the environment key takes precedence.
-- API Key mode displays the available API balance in the sidecar.
+## How It Works & Safety
 
-## How it works
+- **0 custom agents:** explicit invocation with `disable-model-invocation: true` preserves the standard 1x quota.
+- Snapshots use a temporary `GIT_INDEX_FILE` and leave the user's Git index untouched. Writing swarm workers use isolated worktrees checked out from HEAD; uncommitted main-workspace changes are not included.
+- Review the exported snapshot before `land --apply`. Default `kill` checks protect unlanded work and use landing receipts; `--force` discards that protection. An applied change followed by a failed cleanup must not be landed again.
+- Use `--board` with the same absolute board path to coordinate across engines. Verification is tiered: check scope and evidence for small work, review key diffs for ordinary changes, and independently verify high-risk changes.
+- See the [Codex worker skill](plugins/codex-worker/skills/codex-worker/SKILL.md) and [dsh worker skill](plugins/dsh-worker/skills/dsh-worker/SKILL.md) for commands, receipts, and cleanup details.
 
-- Zero custom agents and `disable-model-invocation: true` keep invocation explicit and preserve the standard 1x quota.
-- Snapshots use a temporary `GIT_INDEX_FILE`, leaving the user's Git index untouched.
-- `land` exports first and applies only with `--apply`; receipts and default `kill` checks protect unlanded work. `--force` discards that protection.
-- Both engines can share an absolute `board.md` path through `--board`.
-- Native Sidecar panels keep status visible in a minimal, frameless interface.
+## Troubleshooting / FAQ
 
-## Environment and privacy
+- **Plugin missing?** Check the symlink or copy, enable it under **Customizations → Installed**, and run `bash scripts/doctor.sh`. Keep a symlinked clone in place.
+- **Engine not found or authentication fails?** Check the relevant CLI and login, or configure `CODEX_BIN` / `DSH_BIN` and the dsh authentication options above.
+- **Why did land or kill refuse?** Review the receipt, worktree changes, commits, and main-workspace conflicts. Do not force cleanup until you deliberately accept losing unlanded work. Use the skills' `prune --dry-run` guidance to preview stale cleanup.
+- **macOS exit 71 or `status: blocked`?** A nested Seatbelt sandbox can prevent Codex from starting. Run the worker outside the enclosing sandbox or use an environment where the required sandbox can start; inspect the receipt before retrying.
+- **Does 1x mean all usage is free?** No. External engines have their own usage and billing; the preliminary results do not establish account quota savings.
 
-Testing has primarily been on macOS. Creating a worktree performs a checkout and can run Git checkout hooks. Task output, board messages, patches and worktree contents can contain sensitive information. When output is truncated, the full text is saved under the system temporary directory in `codex-worker-logs/` or `dsh-worker-logs/`; remove these directories when no longer needed.
+## Environment & Privacy
 
-Swarm state and boards default to `~/.codex/swarms/` and `~/.dsh/swarms/` (or the corresponding configured home). Land or deliberately discard work and use `kill` before removing obsolete swarm directories; review shared boards stored elsewhere separately. The skills describe `prune --dry-run` for previewing stale worktree cleanup.
+Testing has primarily been on macOS. Worktree checkout can run Git checkout hooks. Tasks, board messages, patches, worktrees, and worker-provider requests may contain sensitive information. Truncated output is saved in full under the system temporary directory in `codex-worker-logs/` or `dsh-worker-logs/`; remove it when no longer needed.
 
-Run the repository checks with:
+Swarm state and boards default to `~/.codex/swarms/` and `~/.dsh/swarms/` (or their configured homes). Land or deliberately discard work and use `kill` before removing obsolete swarm directories; review shared boards stored elsewhere separately.
+
+## Verification
 
 ```sh
 node tests/verify.mjs
 ```
 
-[MIT License](LICENSE)
+## Contributing / License
+
+Contributions and issue reports are welcome. Run the verification command above before submitting changes. Licensed under the [MIT License](LICENSE).

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 410" role="img" aria-labelledby="title desc">
+<title id="title">agy-workers architecture</title><desc id="desc">Antigravity delegates to Codex or DeepSeek workers, running single tasks or parallel swarms, followed by tiered verification and safe landing or cleanup.</desc>
+<rect width="1000" height="410" rx="20" fill="#101a30"/>
+<g font-family="system-ui, -apple-system, Segoe UI, sans-serif" text-anchor="middle">
+<g fill="#1b2b45" stroke="#52718f" stroke-width="2"><rect x="32" y="145" width="180" height="105" rx="14"/><rect x="264" y="86" width="185" height="72" rx="14"/><rect x="264" y="238" width="185" height="72" rx="14"/><rect x="503" y="64" width="202" height="82" rx="14"/><rect x="503" y="200" width="202" height="133" rx="14"/><rect x="755" y="128" width="213" height="144" rx="14"/></g>
+<g fill="none" stroke="#70e3c2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M212 180h24v-58h22m-8-7 8 7-8 7M212 215h24v59h22m-8-7 8 7-8 7M449 122h48m-8-7 8 7-8 7M449 274h48m-8-7 8 7-8 7M705 105h22v66h22m-8-7 8 7-8 7M705 266h22v-46h22m-8-7 8 7-8 7"/><path d="M449 140h23v86h25m-8-7 8 7-8 7M449 257h23v-135h25m-8-7 8 7-8 7" opacity=".55"/></g>
+<g fill="#f5f8ff" font-size="18" font-weight="700"><text x="122" y="183">Antigravity</text><text x="356" y="129">/codex-worker</text><text x="356" y="281">/dsh-worker</text><text x="604" y="102">Single</text><text x="604" y="237">Parallel Swarm</text><text x="861" y="169">Tiered Verification</text><text x="861" y="215">Safe land --apply</text><text x="861" y="246">/ kill</text></g>
+<g fill="#bbcee0" font-size="15"><text x="122" y="210">Orchestrator · 1x quota</text><text x="604" y="125">one task</text><text x="604" y="265">shared board.md</text><text x="604" y="288">isolated Git worktrees</text></g>
+</g></svg>

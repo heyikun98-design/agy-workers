@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a reproducible problem with agy-workers.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Please remove secrets, credentials, private prompts, and personal paths from logs before sharing.
+  - type: input
+    id: version
+    attributes:
+      label: agy-workers version or commit
+      placeholder: v0.1.4 or commit hash
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Antigravity version, Node.js version, and relevant CLI version.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: Include the command or prompt and the smallest set of steps.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior and sanitized logs
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Checks already tried
+      description: Include `bash scripts/doctor.sh` output if relevant, with private data removed.
+    validations:
+      required: false
