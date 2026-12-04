@@ -19,14 +19,20 @@ disable-model-invocation: true
 | `terra` | 中等复杂度实现、需要视觉判断的工作，或多个已定位文件之间的小范围联动。 |
 | `sol` | 已缩小范围的疑难诊断、接口行为复杂的修改，或前一档留下明确且需要更深推理的阻塞。 |
 
-用户显式指定档位时用该档。其余情况选足以完成验收的最低档。通过 `-p` 加载现有 Profile。
+用户显式指定档位时用该档。其余情况选足以完成验收的最低档。通过 `-p` 加载现有 Profile，并可用 `--reasoning-effort <low|medium|high|xhigh>`（简写 `--effort`）覆盖推理强度：只读审计、简单单点修复或 `luna` 常规任务优先用 `low` 或 `medium`，仅在复杂排障或跨模块架构时用 `high`。
+
+## 节省 Token 原则
+
+- **单点任务优先用 `single`**：能用一个子工解决的，不要拉起 `swarm`。
+- **一次性并发任务优先用 `swarm run --auto-kill`**：把 `init + add + kill` 合并为 **1 次** CLI 调用，减少 Antigravity 侧往返与上下文重发。
+- **工单自包含**：把目标、路径与验收直接写进 `brief`，避免子工额外多跑一轮去读 `board.md`；避免无意义的 `status` 轮询。
 
 ## 执行
 
-在目标项目目录运行下面的命令，根据任务调整 `--profile` 和 `--sandbox`。非 Git 工作区加 `--skip-git-repo-check`。续跑加 `--resume`，会按当前会话和目录自动查找 sessionId；也可用 `--session-id <id>` 指定会话。
+在目标项目目录运行下面的命令，根据任务调整 `--profile`、`--reasoning-effort` 和 `--sandbox`。非 Git 工作区加 `--skip-git-repo-check`。续跑加 `--resume`，会按当前会话和目录自动查找 sessionId；也可用 `--session-id <id>` 指定会话。
 
 ```sh
-node ~/.gemini/config/plugins/codex-worker/bin/codex-dispatch.mjs single --profile luna --sandbox workspace-write --cwd "$(pwd -P)" - <<'CODEX_WORK_ORDER'
+node ~/.gemini/config/plugins/codex-worker/bin/codex-dispatch.mjs single --profile luna --reasoning-effort medium --sandbox workspace-write --cwd "$(pwd -P)" - <<'CODEX_WORK_ORDER'
 Codex Worker [luna]: 用短标题替换此行末尾
 结果：写明预期行为和复现条件。
 范围：列出允许修改的路径、需要保留的行为与现有改动。
@@ -45,12 +51,21 @@ CODEX_WORK_ORDER
 ```sh
 CDX=(node ~/.gemini/config/plugins/codex-worker/bin/codex-dispatch.mjs swarm)
 
+# 0. 一次性并发只读/独立任务（推荐）：单次调用完成 init + add + 安全清理，省去多次往返
+"${CDX[@]}" run --cwd "$(pwd -P)" --title "短标题" --goal "一句话总目标" --reasoning-effort medium --concurrency 3 --auto-kill - <<'WORKERS'
+[
+  {"name": "scout-a", "profile": "luna", "sandbox": "read-only", "workspace": "inherit", "brief": "结果：...\n范围：..."},
+  {"name": "scout-b", "profile": "luna", "reasoningEffort": "low", "sandbox": "read-only", "workspace": "inherit", "brief": "结果：...\n范围：..."}
+]
+WORKERS
+
+# 多轮写作者 Swarm（需要 wake / land 审查时使用 init + add）：
 # 1. 初始化 Swarm（单引擎省略 --board 默认建在 ~/.codex/swarms/$SWARM_ID/board.md；跨引擎混编可传 --board "$SHARED_BOARD" 复用同一绝对路径，切勿放进目标 Git 仓库内）
 SWARM_ID="codex-swarm-$(date +%s)"
 "${CDX[@]}" init --swarm "$SWARM_ID" --cwd "$(pwd -P)" --title "短标题" --goal "一句话总目标"
 
-# 2. 并发招募命名子工（读者 workspace="inherit"，写作者 workspace="share" 获持久独立 worktree）
-"${CDX[@]}" add --swarm "$SWARM_ID" --concurrency 3 - <<'WORKERS'
+# 2. 并发招募命名子工（读者 workspace="inherit"，写作者 workspace="share" 获持久独立 worktree；可按需在 JSON 中指定 "reasoningEffort"）
+"${CDX[@]}" add --swarm "$SWARM_ID" --concurrency 3 --reasoning-effort medium - <<'WORKERS'
 [
   {"name": "scout", "profile": "luna", "sandbox": "read-only", "workspace": "inherit", "brief": "结果：...\n范围：..."},
   {"name": "impl", "profile": "terra", "sandbox": "workspace-write", "workspace": "share", "brief": "结果：...\n范围：...\n验收：..."}

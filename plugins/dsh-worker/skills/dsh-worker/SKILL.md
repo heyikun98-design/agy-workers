@@ -49,9 +49,21 @@ DSH_WORK_ORDER
 
 标准四步闭环（`init → add → wake → land → kill`）：
 
+- **省 token**：一次性独立并发任务优先用 `swarm run --auto-kill`，把 `init + add + 安全清理` 合并为 **1 次** CLI 调用；工单自包含目标/路径/验收，避免子工额外读 `board.md`，也不要无意义轮询 `status`。
+- 需要 `wake` 续聊或 `land` 审查时，仍走下方标准四步。
+
 ```sh
 DSH=(node ~/.gemini/config/plugins/dsh-worker/bin/dsh-dispatch.mjs swarm)
 
+# 0. 一次性并发（只读/独立任务，推荐）：单次调用完成 init + add + 安全清理
+"${DSH[@]}" run --cwd "$(pwd -P)" --title "短标题" --goal "一句话总目标" --concurrency 3 --auto-kill - <<'WORKERS'
+[
+  {"name": "scout-a", "tier": "flash", "effort": "low", "mode": "read-only", "workspace": "inherit", "brief": "目标：...\n范围：..."},
+  {"name": "impl", "tier": "flash", "effort": "high", "mode": "workspace-write", "workspace": "share", "brief": "目标：...\n范围：...\n验收：..."}
+]
+WORKERS
+
+# 多轮写作者 Swarm（需要 wake / land 审查时使用 init + add）：
 # 1. 初始化 Swarm（单引擎默认建在 ~/.dsh/swarms/$SWARM_ID/board.md；跨引擎混编传 --board "$SHARED_BOARD" 指向另一方 board.md，切勿放进目标 Git 仓库内）
 SWARM_ID="dsh-swarm-$(date +%s)"
 "${DSH[@]}" init --swarm "$SWARM_ID" --cwd "$(pwd -P)" --title "短标题" --goal "一句话总目标"

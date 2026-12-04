@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,7 @@ function run(cmd, args, opts = {}) {
       cwd: opts.cwd,
       env: { ...process.env, ...(opts.env || {}) },
       encoding: 'utf8',
+      input: opts.input,
       stdio: ['pipe', 'pipe', 'pipe']
     });
     return { code: 0, stdout: out, stderr: '' };
@@ -285,10 +286,34 @@ async function testEngine(label, dispatchPath, homeEnvKey) {
     assert.equal(subKill.code, 0, `subdir safe kill failed: ${subKill.stderr}`);
     console.log('  [PASS] subdir cwd + hostile .gitconfig (noprefix/relative/whitespace=error) landed & killed safely');
 
-    // 14. --help exits 0
+    // 14. --help exits 0 and advertises `run`
     const helpRes = run('node', [dispatchPath, 'swarm', '--help'], { env });
     assert.equal(helpRes.code, 0, `swarm --help exited ${helpRes.code}`);
-    console.log('  [PASS] swarm --help exits 0');
+    assert.match(helpRes.stdout, /\brun\b/, `swarm --help missing run: ${helpRes.stdout}`);
+    console.log('  [PASS] swarm --help exits 0 and includes run');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function testSwarmRunValidation(label, dispatchPath, homeEnvKey, cases) {
+  console.log(`\n=== Testing ${label} swarm run validation ===`);
+  const tmp = mkdtempSync(join(tmpdir(), `p1-run-${label}-`));
+  try {
+    const homeDir = join(tmp, 'home');
+    const repo = join(tmp, 'repo');
+    mkdirSync(repo, { recursive: true });
+    const env = { [homeEnvKey]: homeDir };
+    for (const c of cases) {
+      const res = run('node', [dispatchPath, 'swarm', 'run', '--cwd', repo, ...(c.extra || []), '-'], { env, input: c.input });
+      assert.notEqual(res.code, 0, `${label} run must reject ${c.label}: ${res.stdout}\n${res.stderr}`);
+      assert.match(res.stderr, c.pattern, `${label} run ${c.label} stderr: ${res.stderr}`);
+      const shells = existsSync(join(homeDir, 'swarms'))
+        ? readdirSync(join(homeDir, 'swarms'), { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== 'by-conversation').map((e) => e.name)
+        : [];
+      assert.deepEqual(shells, [], `${label} run left a shell swarm dir after ${c.label}: ${shells.join(', ')}`);
+    }
+    console.log(`  [PASS] ${label} run rejects bad JSON/tier/effort before creating swarm dirs`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -508,6 +533,16 @@ async function main() {
 
   await testEngine('codex-worker', CODEX_DISPATCH, 'CODEX_HOME');
   await testEngine('dsh-worker', DSH_DISPATCH, 'DSH_HOME');
+  await testSwarmRunValidation('codex-worker', CODEX_DISPATCH, 'CODEX_HOME', [
+    { label: 'invalid JSON', input: '{not json', pattern: /JSON|Unexpected/i },
+    { label: 'invalid spec reasoningEffort', input: JSON.stringify([{ name: 'w1', brief: 'x', reasoningEffort: 'ultra' }]), pattern: /effort/i },
+    { label: 'invalid --reasoning-effort', input: JSON.stringify([{ name: 'w1', brief: 'x' }]), pattern: /effort/i, extra: ['--reasoning-effort', 'ultra'] }
+  ]);
+  await testSwarmRunValidation('dsh-worker', DSH_DISPATCH, 'DSH_HOME', [
+    { label: 'invalid JSON', input: '{not json', pattern: /JSON|Unexpected/i },
+    { label: 'invalid spec tier', input: JSON.stringify([{ name: 'w1', brief: 'x', tier: 'turbo' }]), pattern: /tier/i },
+    { label: 'invalid spec effort', input: JSON.stringify([{ name: 'w1', brief: 'x', effort: 'ultra' }]), pattern: /effort/i }
+  ]);
   await testCrossEngineBoardAndConcurrency();
   await testCodexMissingProfileFallback();
   await testDshSidecarPlanA();

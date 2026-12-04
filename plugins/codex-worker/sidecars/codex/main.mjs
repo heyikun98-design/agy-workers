@@ -135,7 +135,7 @@ function transcriptEvidence(conversationId, dirs = appDataDefaults()) {
             if (typeof args === 'string') { try { args=JSON.parse(args); } catch { continue; } }
             const commandLine=args?.CommandLine;
             if (typeof commandLine !== 'string') continue;
-            if (/\bswarm\s+init\b/.test(commandLine)) {
+            if (/\bswarm\s+(?:init|run)\b/.test(commandLine)) {
               const swarmId=commandLine.match(/(?:^|\s)--swarm\s+([\w-]+)/)?.[1];
               if (swarmId) ids.add(swarmId);
             }

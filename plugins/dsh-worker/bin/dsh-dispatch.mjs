@@ -132,6 +132,22 @@ function addUsage(base, delta) {
   };
 }
 
+function formatCompactNum(n) {
+  const num = Number(n || 0);
+  if (num < 1000) return String(Math.round(num));
+  return `${(num / 1000).toFixed(num >= 100000 ? 0 : 1)}k`;
+}
+
+// DSH reports inputTokens as uncached new input; cacheReadTokens is the cached part.
+function formatUsage(u) {
+  const total = Number(u?.totalTokens || 0);
+  if (total === 0) return '0 tok';
+  const inp = Number(u?.inputTokens || 0);
+  const cached = Number(u?.cacheReadTokens || 0);
+  const out = Number(u?.outputTokens || 0);
+  return `${formatCompactNum(total)} tok (new ${formatCompactNum(inp)}, cached ${formatCompactNum(cached)}, out ${formatCompactNum(out)})`;
+}
+
 function runSingleDsh({
   dshBin,
   prompt,
@@ -376,6 +392,191 @@ function readInput(inputFile) {
   return inputFile === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(inputFile), 'utf8');
 }
 
+// Parse and validate specs BEFORE creating swarm state, so bad JSON/tier/effort
+// never leaves an empty shell swarm directory behind.
+function parseSwarmSpecs(opts) {
+  const parsed = JSON.parse(readInput(opts.inputFile).trim());
+  const specs = Array.isArray(parsed) ? parsed : [parsed];
+  for (const s of specs) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('Each swarm spec must be a JSON object.');
+    const tier = s.tier || 'flash';
+    if (!VALID_TIERS.has(tier)) throw new Error(`Unsupported tier "${tier}". Expected: flash, pro.`);
+    const effort = s.effort || 'high';
+    if (!VALID_EFFORTS.has(effort)) throw new Error(`Unsupported effort "${effort}". Expected: low, high, max.`);
+  }
+  return specs;
+}
+
+function initSwarm(opts) {
+  mkdirSync(SWARMS_DIR, { recursive: true });
+  const swarmId = opts.swarmId || `dsh-swarm-${Date.now()}`;
+  if (!/^[a-zA-Z0-9_-]+$/.test(swarmId)) throw new Error('Invalid swarm ID.');
+  if (existsSync(getSwarmDir(swarmId))) throw new Error(`Swarm ${swarmId} already exists.`);
+  const dir = getSwarmDir(swarmId);
+  mkdirSync(join(dir, 'worktrees'), { recursive: true });
+  mkdirSync(join(dir, 'patches'), { recursive: true });
+  const swarm = {
+    swarmId,
+    ...resolveAgContext(opts.conversationId),
+    engine: 'dsh',
+    title: opts.title,
+    goal: opts.goal,
+    cwd: opts.cwd,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    workers: {},
+    ...(opts.board ? { boardFile: opts.board } : {})
+  };
+  writeFileSync(join(dir, 'swarm.json'), JSON.stringify(swarm, null, 2), 'utf8');
+  const boardFile = opts.board || join(dir, 'board.md');
+  mkdirSync(dirname(boardFile), { recursive: true });
+  withDirLock(`${boardFile}.lock`, () => {
+    if (!existsSync(boardFile)) writeFileSync(boardFile, `# ${opts.title}\n\n**Goal:** ${opts.goal || '(none)'}\n**Repo:** \`${opts.cwd}\`\n`, 'utf8');
+    else appendFileSync(boardFile, `\n### [${nowIso()}] @coordinator\nDSH swarm ${swarmId} joined this shared board.\n`, 'utf8');
+  });
+  atomicJson(CURRENT_SWARM_FILE, { swarmId });
+  indexSwarm(swarm);
+  return { swarmId, boardFile };
+}
+
+async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
+  const specs = preParsedSpecs || parseSwarmSpecs(opts);
+  const dshBin = findDshBin();
+  const baseIsGit = isGitRepo(ctx.data.cwd);
+  const results = new Array(specs.length);
+  let cursor = 0;
+
+  // Pre-register workers & post briefs publicly to board before launching
+  const prepared = specs.map((s, idx) => {
+    const name = String(s.name || s.id || `worker-${idx + 1}`).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+    const tier = s.tier || 'flash';
+    const effort = s.effort || 'high';
+    const mode = s.mode || (s.workspace === 'share' ? 'workspace-write' : 'read-only');
+    const workspace = s.workspace === 'share' && baseIsGit ? 'share' : 'inherit';
+    let worktreePath = '';
+    const baseSha = workspace === 'share' ? gitText(ctx.data.cwd, ['rev-parse', 'HEAD']) : null;
+    if (workspace === 'share') {
+      worktreePath = join(ctx.dir, 'worktrees', name);
+      if (!existsSync(worktreePath)) {
+        execFileSync('git', ['worktree', 'add', '--detach', worktreePath, 'HEAD'], { cwd: ctx.data.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+      }
+    }
+    const taskCwd = worktreePath || (s.cwd ? resolve(s.cwd) : ctx.data.cwd);
+    const brief = String(s.brief || s.prompt || '').trim();
+    postToBoard(ctx.boardFile, 'coordinator', `@${name} (${tier}/${effort}, ${mode}, ${workspace}):\n${brief}`);
+    ctx.data.workers[name] = {
+      name,
+      tier,
+      effort,
+      mode,
+      workspace,
+      cwd: taskCwd,
+      worktreePath,
+      baseSha, worktreeCreatedAt: worktreePath ? Date.now() : null, wakeCount: 0, landReceipt: null,
+      state: 'working',
+      pid: process.pid,
+      sessionId: '',
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, totalTokens: 0, steps: 0 },
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      elapsedSec: ''
+    };
+    return { name, tier, effort, mode, workspace, taskCwd, brief, addDirs: s.addDirs || [], timeout: s.timeout || opts.timeout, maxChars: s.maxChars || opts.maxChars };
+  });
+  for (const p of prepared) saveSwarmWorker(ctx.file, p.name, ctx.data.workers[p.name]);
+
+  async function runWorker() {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= prepared.length) break;
+      const w = prepared[idx];
+      const patches = resolvePatches([], w.effort, w.tier);
+      const prompt = [
+        `你是 Swarm 成员 @${w.name}（模型 ${w.tier}/${w.effort}，工作目录：${w.taskCwd}）。`,
+        ...(ctx.data.goal ? [`总目标：${ctx.data.goal}`] : []),
+        `共享留言板：${ctx.boardFile}（仅在需要查看其他成员已发布契约时按需读取；你的最终汇报会自动发布到留言板）。`,
+        `--- 你的任务 ---`,
+        w.brief,
+        `--- 回报要求 ---`,
+        `只返回简短结构化汇报（改动路径或核心结论、执行的验证命令与结果、给其他成员的接口提醒或阻塞），控制在 15 行内，不要执行 git commit。`
+      ].join('\n');
+
+      const addDirs = [...new Set([...w.addDirs, dirname(ctx.boardFile), ...(w.mode !== 'read-only' ? [ctx.dir] : [])].map(d => resolve(d)))];
+
+      const res = await runSingleDsh({
+        dshBin,
+        prompt,
+        cwd: w.taskCwd,
+        mode: w.mode,
+        patches,
+        addDirs,
+        timeoutSec: w.timeout,
+        maxChars: w.maxChars,
+        label: w.name,
+        onProgress: ({ sessionId, usage }) => {
+          const cur = ctx.data.workers[w.name];
+          if (cur) {
+            cur.sessionId = sessionId || cur.sessionId;
+            cur.usage = usage;
+            cur.updatedAt = Date.now();
+            saveSwarmWorker(ctx.file, w.name, cur);
+          }
+        }
+      });
+
+      const cur = ctx.data.workers[w.name];
+      cur.sessionId = res.sessionId || cur.sessionId;
+      cur.usage = res.usage;
+      cur.state = res.exitCode === 0 ? 'waiting' : 'failed';
+      cur.pid = null;
+      cur.elapsedSec = res.elapsedSec;
+      cur.finishedAt = Date.now();
+      cur.diffStat = w.workspace === 'share' ? getGitDiffStat(w.taskCwd).diffStat : '';
+      saveSwarmWorker(ctx.file, w.name, cur);
+
+      postToBoard(ctx.boardFile, w.name, res.stdout || (res.exitCode !== 0 ? `[FAILED ${res.exitCode}] ${res.stderrTail}` : '(no output)'));
+      results[idx] = { ...w, ...res, diffStat: cur.diffStat, sessionId: cur.sessionId };
+    }
+  }
+
+  const count = Math.min(opts.concurrency, prepared.length);
+  await Promise.all(Array.from({ length: count }, () => runWorker()));
+
+  let anyFailed = false;
+  const lines = [];
+  for (const r of results) {
+    const ok = r.exitCode === 0;
+    if (!ok) anyFailed = true;
+    lines.push(`\n### [${ok ? 'WAITING' : `FAIL(${r.exitCode})`}] @${r.name} (${r.tier}/${r.effort}, ${r.workspace}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
+    if (r.stdout) lines.push(r.stdout);
+    if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
+    if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
+  }
+  return { results, count, anyFailed, lines };
+}
+
+function killSwarmWorkers(ctx, { all = false, name = '', force = false }) {
+  const names = all ? Object.keys(ctx.data.workers) : [name];
+  let failed = false;
+  const killed = [];
+  for (const n of names) {
+    const w = ctx.data.workers[n];
+    if (!w) { console.error(`Worker @${n} not found.`); failed = true; continue; }
+    try {
+      if (w.workspace === 'share' && w.worktreePath && existsSync(w.worktreePath)) {
+        if (!force) {
+          const snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
+          if (!(snap.isEmpty && snap.commitsAhead === 0 && snap.untrackedFiles.length === 0) && !receiptMatches(w, snap)) throw new Error(`unlanded or changed work (ahead=${snap.commitsAhead}, new=${snap.untrackedFiles.length}); land it or use --force`);
+        }
+        git(ctx.data.cwd, ['worktree', 'remove', '--force', w.worktreePath]);
+      }
+      w.state = 'killed'; w.pid = null; w.finishedAt = Date.now();
+      saveSwarmWorker(ctx.file, n, w); killed.push(n);
+    } catch (e) { console.error(`Refused to kill @${n}: ${e.message}`); failed = true; }
+  }
+  return { killed, failed };
+}
+
 // --- Swarm subcommands -------------------------------------------------------
 
 async function handleSwarm(argv) {
@@ -391,6 +592,7 @@ async function handleSwarm(argv) {
     concurrency: 3,
     timeout: 300,
     maxChars: 4000,
+    autoKill: false,
     apply: false,
     all: false,
     inputFile: '-'
@@ -409,6 +611,7 @@ async function handleSwarm(argv) {
     else if (a === '--concurrency' || a === '-c') opts.concurrency = Math.max(1, Number(argv[++i]) || 3);
     else if (a === '--timeout') opts.timeout = Number(argv[++i]) || 300;
     else if (a === '--max-chars') opts.maxChars = Number(argv[++i]) || 4000;
+    else if (a === '--auto-kill') opts.autoKill = true;
     else if (a === '--apply') opts.apply = true;
     else if (a === '--board') opts.board = resolve(argv[++i]);
     else if (a === '--allow-drift') opts.allowDrift = true;
@@ -422,38 +625,27 @@ async function handleSwarm(argv) {
     else if (a === '-' || !a.startsWith('--')) opts.inputFile = a;
   }
 
-  if (!action || action === '--help' || action === '-h') { console.log('Usage: dsh-dispatch.mjs swarm <init|add|wake|post|status|land|kill|prune> [options]'); return; }
+  if (!action || action === '--help' || action === '-h') { console.log('Usage: dsh-dispatch.mjs swarm <init|add|run|wake|post|status|land|kill|prune> [options]'); return; }
 
   if (action === 'init') {
-    mkdirSync(SWARMS_DIR, { recursive: true });
-    const swarmId = opts.swarmId || `dsh-swarm-${Date.now()}`;
-    if (!/^[a-zA-Z0-9_-]+$/.test(swarmId)) throw new Error('Invalid swarm ID.');
-    if (existsSync(getSwarmDir(swarmId))) throw new Error(`Swarm ${swarmId} already exists.`);
-    const dir = getSwarmDir(swarmId);
-    mkdirSync(join(dir, 'worktrees'), { recursive: true });
-    mkdirSync(join(dir, 'patches'), { recursive: true });
-    const swarm = {
-      swarmId,
-      ...resolveAgContext(opts.conversationId),
-      engine: 'dsh',
-      title: opts.title,
-      goal: opts.goal,
-      cwd: opts.cwd,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      workers: {},
-      ...(opts.board ? { boardFile: opts.board } : {})
-    };
-    writeFileSync(join(dir, 'swarm.json'), JSON.stringify(swarm, null, 2), 'utf8');
-    const boardFile = opts.board || join(dir, 'board.md');
-    mkdirSync(dirname(boardFile), { recursive: true });
-    withDirLock(`${boardFile}.lock`, () => {
-      if (!existsSync(boardFile)) writeFileSync(boardFile, `# ${opts.title}\n\n**Goal:** ${opts.goal || '(none)'}\n**Repo:** \`${opts.cwd}\`\n`, 'utf8');
-      else appendFileSync(boardFile, `\n### [${nowIso()}] @coordinator\nDSH swarm ${swarmId} joined this shared board.\n`, 'utf8');
-    });
-    atomicJson(CURRENT_SWARM_FILE, { swarmId });
-    indexSwarm(swarm);
+    const { swarmId, boardFile } = initSwarm(opts);
     console.log(`Initialized DSH swarm: ${swarmId}\nBoard: ${boardFile}`);
+    return;
+  }
+
+  if (action === 'run') {
+    // Parse/validate first: invalid JSON, tier or effort must not create a swarm dir.
+    const specs = parseSwarmSpecs(opts);
+    const { swarmId, boardFile } = initSwarm(opts);
+    const ctx = loadCurrentSwarm(swarmId, opts.conversationId, opts.cwd);
+    const out = await runSwarmAdd(ctx, opts, specs);
+    const header = [`## DSH Swarm Run: ${swarmId} (${out.results.length} workers, concurrency=${out.count})`, `Board: ${boardFile}`];
+    if (opts.autoKill) {
+      const clean = killSwarmWorkers(ctx, { all: true, force: false });
+      header.push(`Cleanup: ${clean.killed.length ? `killed ${clean.killed.join(', ')}` : 'none'}${clean.failed ? ' (dirty/unlanded worktrees preserved)' : ''}`);
+    }
+    console.log([...header, ...out.lines].join('\n'));
+    if (out.anyFailed) process.exit(1);
     return;
   }
 
@@ -487,7 +679,6 @@ async function handleSwarm(argv) {
       `\n### Roster (${wList.length})`
     ];
     for (const w of wList) {
-      const tok = w.usage?.totalTokens || 0;
       let wtNote = '';
       if (w.workspace === 'share' && w.worktreePath && existsSync(w.worktreePath) && w.state !== 'killed') {
         try {
@@ -497,7 +688,7 @@ async function handleSwarm(argv) {
           wtNote = ` | wt: ${state}, age=${worktreeAge(w.worktreeCreatedAt || w.startedAt)}, mainDrift=${drift}, ahead=${snap.commitsAhead}, untracked=${snap.untrackedFiles.length}`;
         } catch (e) { wtNote = ` | wt: unknown (${e.message})`; }
       }
-      lines.push(`- @${w.name} [${w.state}] (${w.tier}/${w.effort}, ${w.mode}, ${w.workspace}, ${tok} tok${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote})`);
+      lines.push(`- @${w.name} [${w.state}] (${w.tier}/${w.effort}, ${w.mode}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote})`);
     }
     const boardTail = readFileSync(ctx.boardFile, 'utf8').trim().split('\n').slice(-20).join('\n');
     lines.push(`\n### Board (recent)\n${boardTail}`);
@@ -506,121 +697,9 @@ async function handleSwarm(argv) {
   }
 
   if (action === 'add') {
-    const dshBin = findDshBin();
-    const raw = readInput(opts.inputFile).trim();
-    const parsed = JSON.parse(raw);
-    const specs = Array.isArray(parsed) ? parsed : [parsed];
-    const baseIsGit = isGitRepo(ctx.data.cwd);
-    const results = new Array(specs.length);
-    let cursor = 0;
-
-    // Pre-register workers & post briefs publicly to board before launching
-    const prepared = specs.map((s, idx) => {
-      const name = String(s.name || s.id || `worker-${idx + 1}`).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-      const tier = s.tier || 'flash';
-      const effort = s.effort || 'high';
-      const mode = s.mode || (s.workspace === 'share' ? 'workspace-write' : 'read-only');
-      const workspace = s.workspace === 'share' && baseIsGit ? 'share' : 'inherit';
-      let worktreePath = '';
-      const baseSha = workspace === 'share' ? gitText(ctx.data.cwd, ['rev-parse', 'HEAD']) : null;
-      if (workspace === 'share') {
-        worktreePath = join(ctx.dir, 'worktrees', name);
-        if (!existsSync(worktreePath)) {
-          execFileSync('git', ['worktree', 'add', '--detach', worktreePath, 'HEAD'], { cwd: ctx.data.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
-        }
-      }
-      const taskCwd = worktreePath || (s.cwd ? resolve(s.cwd) : ctx.data.cwd);
-      const brief = String(s.brief || s.prompt || '').trim();
-      postToBoard(ctx.boardFile, 'coordinator', `@${name} (${tier}/${effort}, ${mode}, ${workspace}):\n${brief}`);
-      ctx.data.workers[name] = {
-        name,
-        tier,
-        effort,
-        mode,
-        workspace,
-        cwd: taskCwd,
-        worktreePath,
-        baseSha, worktreeCreatedAt: worktreePath ? Date.now() : null, wakeCount: 0, landReceipt: null,
-        state: 'working',
-        pid: process.pid,
-        sessionId: '',
-        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, totalTokens: 0, steps: 0 },
-        startedAt: Date.now(),
-        updatedAt: Date.now(),
-        elapsedSec: ''
-      };
-      return { name, tier, effort, mode, workspace, taskCwd, brief, addDirs: s.addDirs || [], timeout: s.timeout || opts.timeout, maxChars: s.maxChars || opts.maxChars };
-    });
-    for (const p of prepared) saveSwarmWorker(ctx.file, p.name, ctx.data.workers[p.name]);
-
-    async function runWorker() {
-      while (true) {
-        const idx = cursor++;
-        if (idx >= prepared.length) break;
-        const w = prepared[idx];
-        const patches = resolvePatches([], w.effort, w.tier);
-        const prompt = [
-          `你是 Swarm 成员 @${w.name}（模型 ${w.tier}/${w.effort}，工作目录：${w.taskCwd}）。`,
-          `共享留言板文件：${ctx.boardFile}（开工前请先快速读取留言板了解总目标与其他成员的公开约定；你的最终汇报会自动发布到留言板）。`,
-          `--- 你的任务 ---`,
-          w.brief,
-          `--- 回报要求 ---`,
-          `只返回简短结构化汇报（改动路径或核心结论、执行的验证命令与结果、给其他成员的接口提醒或阻塞），控制在 15 行内，不要执行 git commit。`
-        ].join('\n');
-
-        const addDirs = [...new Set([...w.addDirs, dirname(ctx.boardFile), ...(w.mode !== 'read-only' ? [ctx.dir] : [])].map(d => resolve(d)))];
-
-        const res = await runSingleDsh({
-          dshBin,
-          prompt,
-          cwd: w.taskCwd,
-          mode: w.mode,
-          patches,
-          addDirs,
-          timeoutSec: w.timeout,
-          maxChars: w.maxChars,
-          label: w.name,
-          onProgress: ({ sessionId, usage }) => {
-            const cur = ctx.data.workers[w.name];
-            if (cur) {
-              cur.sessionId = sessionId || cur.sessionId;
-              cur.usage = usage;
-              cur.updatedAt = Date.now();
-              saveSwarmWorker(ctx.file, w.name, cur);
-            }
-          }
-        });
-
-        const cur = ctx.data.workers[w.name];
-        cur.sessionId = res.sessionId || cur.sessionId;
-        cur.usage = res.usage;
-        cur.state = res.exitCode === 0 ? 'waiting' : 'failed';
-        cur.pid = null;
-        cur.elapsedSec = res.elapsedSec;
-        cur.finishedAt = Date.now();
-        cur.diffStat = w.workspace === 'share' ? getGitDiffStat(w.taskCwd).diffStat : '';
-        saveSwarmWorker(ctx.file, w.name, cur);
-
-        postToBoard(ctx.boardFile, w.name, res.stdout || (res.exitCode !== 0 ? `[FAILED ${res.exitCode}] ${res.stderrTail}` : '(no output)'));
-        results[idx] = { ...w, ...res, diffStat: cur.diffStat, sessionId: cur.sessionId };
-      }
-    }
-
-    const count = Math.min(opts.concurrency, prepared.length);
-    await Promise.all(Array.from({ length: count }, () => runWorker()));
-
-    let anyFailed = false;
-    const lines = [`## DSH Swarm Add (${results.length} workers, concurrency=${count})`];
-    for (const r of results) {
-      const ok = r.exitCode === 0;
-      if (!ok) anyFailed = true;
-      lines.push(`\n### [${ok ? 'WAITING' : `FAIL(${r.exitCode})`}] @${r.name} (${r.tier}/${r.effort}, ${r.workspace}, ${r.elapsedSec}s, ${r.usage?.totalTokens || 0} tok)`);
-      if (r.stdout) lines.push(r.stdout);
-      if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
-      if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
-    }
-    console.log(lines.join('\n'));
-    if (anyFailed) process.exit(1);
+    const out = await runSwarmAdd(ctx, opts);
+    console.log([`## DSH Swarm Add (${out.results.length} workers, concurrency=${out.count})`, ...out.lines].join('\n'));
+    if (out.anyFailed) process.exit(1);
     return;
   }
 
@@ -666,7 +745,7 @@ async function handleSwarm(argv) {
         postToBoard(ctx.boardFile, 'coordinator', `@${w.name}: ${t.message}`);
         const patches = resolvePatches([], effort, tier);
         const prompt = [
-          `协调者唤醒了 @${w.name}（可先重读共享留言板 ${ctx.boardFile} 获取最新进展）：`,
+          `协调者唤醒了 @${w.name}（仅在需要最新跨成员契约时按需重读共享留言板 ${ctx.boardFile}）：`,
           t.message,
           `完成后简短汇报（15 行内），不要 git commit。`
         ].join('\n');
@@ -710,7 +789,7 @@ async function handleSwarm(argv) {
     for (const r of results) {
       const ok = r.exitCode === 0;
       if (!ok) anyFailed = true;
-      lines.push(`\n### [${ok ? 'WAITING' : `FAIL(${r.exitCode})`}] @${r.name} (${r.elapsedSec}s)`);
+      lines.push(`\n### [${ok ? 'WAITING' : `FAIL(${r.exitCode})`}] @${r.name} (${r.elapsedSec}s, ${formatUsage(r.usage)})`);
       if (r.stdout) lines.push(r.stdout);
       if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
       if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
@@ -753,25 +832,9 @@ async function handleSwarm(argv) {
   }
 
   if (action === 'kill') {
-    const names = opts.all ? Object.keys(ctx.data.workers) : [opts.name];
-    let failed = false; const killed = [];
-    for (const n of names) {
-      const w = ctx.data.workers[n];
-      if (!w) { console.error(`Worker @${n} not found.`); failed = true; continue; }
-      try {
-        if (w.workspace === 'share' && w.worktreePath && existsSync(w.worktreePath)) {
-          if (!opts.force) {
-            const snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
-            if (!(snap.isEmpty && snap.commitsAhead === 0 && snap.untrackedFiles.length === 0) && !receiptMatches(w, snap)) throw new Error(`unlanded or changed work (ahead=${snap.commitsAhead}, new=${snap.untrackedFiles.length}); land it or use --force`);
-          }
-          git(ctx.data.cwd, ['worktree', 'remove', '--force', w.worktreePath]);
-        }
-        w.state = 'killed'; w.pid = null; w.finishedAt = Date.now();
-        saveSwarmWorker(ctx.file, n, w); killed.push(n);
-      } catch (e) { console.error(`Refused to kill @${n}: ${e.message}`); failed = true; }
-    }
-    console.log(`Killed: ${killed.join(', ') || '(none)'}`);
-    if (failed) process.exitCode = 1;
+    const res = killSwarmWorkers(ctx, { all: opts.all, name: opts.name, force: opts.force });
+    console.log(`Killed: ${res.killed.join(', ') || '(none)'}`);
+    if (res.failed) process.exitCode = 1;
     return;
   }
 
@@ -805,7 +868,7 @@ async function handleSwarm(argv) {
     return;
   }
 
-  console.error('Usage: dsh-dispatch.mjs swarm <init|add|wake|post|status|land|kill|prune> [options]');
+  console.error('Usage: dsh-dispatch.mjs swarm <init|add|run|wake|post|status|land|kill|prune> [options]');
   process.exit(2);
 }
 

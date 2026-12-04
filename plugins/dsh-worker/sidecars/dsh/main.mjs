@@ -138,7 +138,7 @@ function ownedSwarms(conversationId, appDataDirs) {
               try { args = JSON.parse(args); } catch { continue; }
             }
             const commandLine = args?.CommandLine;
-            if (typeof commandLine !== 'string' || !/\bdsh-dispatch\b|\bswarm\s+init\b/i.test(commandLine)) continue;
+            if (typeof commandLine !== 'string' || !/\bdsh-dispatch\b|\bswarm\s+(?:init|run)\b/i.test(commandLine)) continue;
             for (const m of commandLine.matchAll(/--swarm(?:=|\s+)["']?([a-zA-Z0-9_-]+)/g)) found.add(m[1]);
           }
         }
