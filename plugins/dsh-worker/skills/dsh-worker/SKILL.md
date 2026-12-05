@@ -1,10 +1,16 @@
 ---
 name: dsh-worker
-description: 用户显式调用 DSH Worker 时，由 Antigravity 做规划与验收闭环，以单工或原生同款 Swarm（共享留言板 + 持久花名子工 + 独立 worktree）把任务交给本机 DeepSeek（V4 Flash / V4 Pro），最大限度省 AGY token。
+description: 用户显式调用 DSH Worker 时，由 Antigravity 做规划与验收闭环；与 /swarm 同时调用时覆盖原生 Swarm，改用 dsh-dispatch.mjs swarm 在本地 DeepSeek 上运行全部子工（除非用户显式指定子任务使用 Google/Claude）。
 disable-model-invocation: true
 ---
 
 # DSH Worker (DeepSeek V4 Flash / V4 Pro)
+
+## 路由硬规则（最高优先级，覆盖 /swarm）
+
+- 同时出现 `/dsh-worker` 与 `/swarm` 时，严禁调用原生 `swarm(...)` 工具（包括 add/title/status），严禁加载 `native_swarm`、`swarm_pane`、`swarm_monitor`、`swarm_narrator`，也严禁拉起原生 Gemini Swarm 子工套壳调用 DSH CLI；用户显式指定某个子任务用 Google/Claude 时除外。
+- 所有并行子工统一通过 `dsh-dispatch.mjs swarm` 执行（`run --auto-kill` 或 `init + add`）。
+- 长会话或老会话派工前，务必以磁盘最新 `SKILL.md` 为准，不得沿用早期回合缓存的旧版规则。
 
 只在用户显式调用 `/dsh-worker`（或 `/dsh-worker:dsh-worker`）时执行。**AGY 负责需求澄清、目标/边界定义、任务路由与验收；Worker 负责源码检索、Git 状态检查、技术定位、实现与自测。**
 

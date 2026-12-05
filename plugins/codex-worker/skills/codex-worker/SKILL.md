@@ -1,10 +1,16 @@
 ---
 name: codex-worker
-description: 用户显式调用 Codex Worker 时，由 Gemini 把已澄清的编码任务交给本机 Codex 的 luna、terra 或 sol Profile，并亲自验收。
+description: 用户显式调用 Codex Worker 时，由 Gemini 把已澄清的编码任务交给本机 Codex 的 luna、terra 或 sol Profile，并亲自验收。与 /swarm 同时调用时覆盖原生 Swarm，改用 codex-dispatch.mjs swarm 在本地 Codex 上运行全部子工。
 disable-model-invocation: true
 ---
 
 # Codex Worker
+
+## 路由硬规则（最高优先级，覆盖 /swarm）
+
+- 同时出现 `/codex-worker` 与 `/swarm` 时，严禁调用原生 `swarm(...)`（包括 add/title/status 等），严禁加载 `native_swarm`、`swarm_pane`、`swarm_monitor`、`swarm_narrator`，也严禁拉起原生 Gemini Swarm 子工套壳运行 Codex CLI；仅当用户显式指定某个子任务使用 Google/Claude 时例外。
+- 全部并行子工统一通过 `codex-dispatch.mjs swarm`（`run --auto-kill` 或 `init` + `add`）执行。
+- 长会话或老会话派工前，务必以磁盘最新的本 `SKILL.md` 为准，不得沿用早期回合缓存的旧规则。
 
 只在用户显式运行 `/codex-worker:codex-worker` 或 `/codex-worker` 时执行。Gemini（AGY）负责需求澄清、目标与边界定义、任务路由和验收；Codex Worker 负责源码检索、Git 状态检查、技术定位、实现与自测。保留已有工作区改动。
 
