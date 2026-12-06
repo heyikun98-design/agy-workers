@@ -987,6 +987,7 @@ function parseSingleArgs(argv) {
     else if (a === '--patch') opts.patches.push(argv[++i]);
     else if (a === '--add-dir') opts.addDirs.push(argv[++i]);
     else if (a === '-' || !a.startsWith('--')) opts.inputFile = a;
+    else throw new Error(`Unknown option: ${a}`);
   }
   return opts;
 }

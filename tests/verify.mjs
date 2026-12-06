@@ -702,6 +702,8 @@ async function main() {
   await testCodexMissingProfileFallback();
   await testDshSidecarPlanA();
   await testDshAuthAndCost();
+  const { runContractLint } = await import('./contract-lint.mjs');
+  runContractLint();
   console.log('\nALL v0.1 VERIFICATION TESTS PASSED (including DSH sidecar Plan A)!');
 }
 
