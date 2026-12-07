@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { estimateCostCny, isPeakBeijing, resolveAuthConfig, fetchApiBalance, getStatus } from '../plugins/dsh-worker/sidecars/dsh/main.mjs';
+import { estimateCostCny, isPeakBeijing, resolveAuthConfig, fetchApiBalance, getStatus, updatePrefs as updateDshPrefs } from '../plugins/dsh-worker/sidecars/dsh/main.mjs';
+import { readPrefs as readDshPrefs, readTierCatalog, resolveWorkerSelection as resolveDshSelection } from '../plugins/dsh-worker/lib/prefs.mjs';
 
+const require = createRequire(import.meta.url);
+const { Logs } = require('../plugins/codex-worker/lib/logs.cjs');
 const CODEX_DISPATCH = fileURLToPath(new URL('../plugins/codex-worker/bin/codex-dispatch.mjs', import.meta.url));
 const DSH_DISPATCH = fileURLToPath(new URL('../plugins/dsh-worker/bin/dsh-dispatch.mjs', import.meta.url));
 const CODEX_MAIN = fileURLToPath(new URL('../plugins/codex-worker/sidecars/codex/main.mjs', import.meta.url));
@@ -421,6 +425,144 @@ async function testSwarmRunValidation(label, dispatchPath, homeEnvKey, cases) {
   }
 }
 
+async function testCodexProQuotaAndPrefs() {
+  console.log('\n=== Testing Codex Pro quota, preferences, and dispatch overrides ===');
+  const tmp = mkdtempSync(join(tmpdir(), 'p1-codex-pro-'));
+  const now = Date.now();
+  const makeLimits = (planType, primary, secondary) => ({ plan_type: planType, primary, secondary });
+  const fiveHour = { window_minutes: 300, used_percent: 20, resets_at: Math.floor((now + 60 * 60_000) / 1000) };
+  const week = { window_minutes: 10080, used_percent: 35, resets_at: Math.floor((now + 24 * 60 * 60_000) / 1000) };
+  const proLimits = makeLimits('prolite', { ...week }, null);
+  const plusLimits = makeLimits('plus', { ...fiveHour }, { ...week });
+  const writeSession = (home, name, events, mtime = now) => {
+    const dir = join(home, 'sessions', '2026', '12', '07');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${name}.jsonl`);
+    const rows = [
+      { type: 'session_meta', timestamp: new Date(mtime - 1000).toISOString(), payload: { id: name, cwd: tmp, source: 'exec' } },
+      ...events.map(({ limits, observed }) => ({ type: 'event_msg', timestamp: new Date(observed).toISOString(), payload: { type: 'token_count', info: {}, rate_limits: limits } }))
+    ];
+    writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+    utimesSync(file, new Date(mtime), new Date(mtime));
+    return file;
+  };
+  const quotaEvent = (limits, observed) => ({ limits, observed });
+  const assertQuota = (snapshot, expected, planType) => {
+    assert.deepEqual(Object.keys(snapshot.quota).sort(), expected.slice().sort());
+    assert.equal(snapshot.planType, planType);
+  };
+  try {
+    const quotaHome = join(tmp, 'quota-home');
+    writeSession(quotaHome, 'old-plus', [quotaEvent(plusLimits, now - 3000)], now - 3000);
+    writeSession(quotaHome, 'new-pro', [quotaEvent(proLimits, now - 2000)], now - 2000);
+    const proSnapshot = await new Logs(quotaHome).scan(now);
+    assertQuota(proSnapshot, ['Week'], 'prolite');
+
+    const reverseHome = join(tmp, 'reverse-home');
+    writeSession(reverseHome, 'old-pro', [quotaEvent(proLimits, now - 3000)], now - 3000);
+    writeSession(reverseHome, 'new-plus', [quotaEvent(plusLimits, now - 2000)], now - 2000);
+    const plusSnapshot = await new Logs(reverseHome).scan(now);
+    assertQuota(plusSnapshot, ['5h', 'Week'], 'plus');
+
+    const emptyHome = join(tmp, 'empty-event-home');
+    writeSession(emptyHome, 'same-session', [
+      quotaEvent(plusLimits, now - 2000),
+      quotaEvent(makeLimits('prolite', null, null), now - 1000)
+    ], now - 1000);
+    const emptyGuardSnapshot = await new Logs(emptyHome).scan(now);
+    assertQuota(emptyGuardSnapshot, ['5h', 'Week'], 'plus');
+    console.log('  [PASS] Logs.scan keeps only the newest valid whole quota snapshot');
+
+    const statusHome = join(tmp, 'status-home');
+    writeSession(statusHome, 'pro-status', [quotaEvent(proLimits, now - 1000)], now - 1000);
+    const status = run('node', [fileURLToPath(new URL('../plugins/codex-worker/bin/codex-status.cjs', import.meta.url))], { env: { CODEX_HOME: statusHome } });
+    assert.equal(status.code, 0, status.stderr);
+    assert.match(status.stdout, /Week\s+35%/);
+    assert.doesNotMatch(status.stdout, /5h/);
+    const noData = run('node', [fileURLToPath(new URL('../plugins/codex-worker/bin/codex-status.cjs', import.meta.url))], { env: { CODEX_HOME: join(tmp, 'no-log-home') } });
+    assert.equal(noData.code, 0, noData.stderr);
+    assert.match(noData.stdout, /暂无额度数据/);
+    console.log('  [PASS] codex-status shows Pro Week only and handles empty logs');
+
+    const codexHome = join(tmp, 'sidecar-home');
+    writeSession(codexHome, 'sidecar-pro', [quotaEvent(proLimits, now - 1000)], now - 1000);
+    const configs = {
+      'config.toml': 'model = "default-model-real"\nmodel_reasoning_effort = "medium"\n',
+      'luna.config.toml': 'model = "luna-model-real"\nmodel_reasoning_effort = "low"\n',
+      'terra.config.toml': 'model = "terra-model-real"\nmodel_reasoning_effort = "high"\n',
+      'sol.config.toml': 'model = "sol-model-real"\nmodel_reasoning_effort = "xhigh"\n'
+    };
+    for (const [name, content] of Object.entries(configs)) writeFileSync(join(codexHome, name), content);
+    const { getStatus, updatePrefs } = await import(CODEX_MAIN);
+    const sidecar = await getStatus({}, { codexHome });
+    assert.equal(sidecar.planType, 'prolite');
+    assert.deepEqual(sidecar.quota.map(({ bucket }) => bucket), ['Week']);
+    assert.deepEqual(sidecar.profiles.map(({ id, model, available }) => ({ id, model, available })), [
+      { id: 'default', model: 'default-model-real', available: true },
+      { id: 'luna', model: 'luna-model-real', available: true },
+      { id: 'terra', model: 'terra-model-real', available: true },
+      { id: 'sol', model: 'sol-model-real', available: true }
+    ]);
+    rmSync(join(codexHome, 'sol.config.toml'));
+    const missingProfile = (await getStatus({}, { codexHome })).profiles.find(({ id }) => id === 'sol');
+    assert.deepEqual(missingProfile, { id: 'sol', model: '', defaultEffort: '', available: false });
+    const updated = updatePrefs({ profile: 'terra', reasoningEffort: 'high' }, { codexHome });
+    assert.equal(updated.ok, true);
+    assert.deepEqual(JSON.parse(readFileSync(join(codexHome, 'worker-prefs.json'), 'utf8')), updated.prefs);
+    assert.equal(updatePrefs({ reasoningEffort: 'max' }, { codexHome }).prefs.reasoningEffort, 'max');
+    const rejected = updatePrefs({ profile: 'invalid-profile' }, { codexHome });
+    assert.match(rejected.error, /Invalid profile/);
+    console.log('  [PASS] sidecar returns Pro/profile data and persists validated preferences');
+
+    const dispatchHome = join(tmp, 'dispatch-home');
+    mkdirSync(dispatchHome, { recursive: true });
+    for (const name of Object.keys(configs)) writeFileSync(join(dispatchHome, name), configs[name]);
+    const repo = initTempGitRepo(tmp).repo;
+    const fakeBin = join(tmp, 'fake-codex.cjs');
+    const argsLog = join(tmp, 'codex-args.jsonl');
+    writeFileSync(fakeBin, `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(process.env.ARGS_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\nconsole.log(JSON.stringify({type:'thread.started',thread_id:'fake-thread'}));\nconsole.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'ok'}}));\n`);
+    chmodSync(fakeBin, 0o755);
+    const dispatchEnv = { CODEX_HOME: dispatchHome, CODEX_BIN: fakeBin, ARGS_LOG: argsLog, CODEX_SANDBOX_EXEC_BIN: '/usr/bin/true' };
+    const assertArgsSelection = (args, profile, effort) => {
+      const profileIndex = args.indexOf('-p');
+      assert.notEqual(profileIndex, -1, `missing -p in ${JSON.stringify(args)}`);
+      assert.equal(args[profileIndex + 1], profile);
+      const effortIndex = args.indexOf('-c');
+      assert.notEqual(effortIndex, -1, `missing -c in ${JSON.stringify(args)}`);
+      assert.equal(args[effortIndex + 1], `model_reasoning_effort=${effort}`);
+    };
+    writeFileSync(join(dispatchHome, 'worker-prefs.json'), JSON.stringify({ profile: 'terra', reasoningEffort: 'high' }));
+    const singleForced = run('node', [CODEX_DISPATCH, 'single', '--cwd', repo, '--skip-git-repo-check', '--profile', 'luna', '--effort', 'low'], { env: dispatchEnv, input: 'single preference override\n' });
+    assert.equal(singleForced.code, 0, `${singleForced.stdout}\n${singleForced.stderr}`);
+    const swarmInit = run('node', [CODEX_DISPATCH, 'swarm', 'init', '--cwd', repo, '--title', 'Preference Test'], { env: dispatchEnv });
+    assert.equal(swarmInit.code, 0, swarmInit.stderr);
+    const swarmId = swarmInit.stdout.match(/swarm:\s+(\S+)/i)[1];
+    const swarmForced = run('node', [CODEX_DISPATCH, 'swarm', 'add', '--swarm', swarmId, '-'], { env: dispatchEnv, input: JSON.stringify([{ name: 'pref-worker', profile: 'luna', reasoningEffort: 'low', sandbox: 'read-only', workspace: 'inherit', brief: 'preference override' }]) });
+    assert.equal(swarmForced.code, 0, `${swarmForced.stdout}\n${swarmForced.stderr}`);
+    let calls = readFileSync(argsLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(calls.length, 2);
+    assertArgsSelection(calls[0], 'terra', 'high');
+    assertArgsSelection(calls[1], 'terra', 'high');
+
+    writeFileSync(join(dispatchHome, 'worker-prefs.json'), JSON.stringify({ profile: 'auto', reasoningEffort: '' }));
+    const singleRestored = run('node', [CODEX_DISPATCH, 'single', '--cwd', repo, '--skip-git-repo-check', '--profile', 'luna', '--effort', 'low'], { env: dispatchEnv, input: 'single restored caller selection\n' });
+    assert.equal(singleRestored.code, 0, `${singleRestored.stdout}\n${singleRestored.stderr}`);
+    const swarmRestored = run('node', [CODEX_DISPATCH, 'swarm', 'add', '--swarm', swarmId, '-'], { env: dispatchEnv, input: JSON.stringify([{ name: 'restored-worker', profile: 'luna', reasoningEffort: 'low', sandbox: 'read-only', workspace: 'inherit', brief: 'restored caller selection' }]) });
+    assert.equal(swarmRestored.code, 0, `${swarmRestored.stdout}\n${swarmRestored.stderr}`);
+    calls = readFileSync(argsLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(calls.length, 4);
+    assertArgsSelection(calls[2], 'luna', 'low');
+    assertArgsSelection(calls[3], 'luna', 'low');
+    const singleMax = run('node', [CODEX_DISPATCH, 'single', '--cwd', repo, '--skip-git-repo-check', '--profile', 'luna', '--effort', 'max'], { env: dispatchEnv, input: 'max effort\n' });
+    assert.equal(singleMax.code, 0, `${singleMax.stdout}\n${singleMax.stderr}`);
+    calls = readFileSync(argsLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assertArgsSelection(calls[4], 'luna', 'max');
+    console.log('  [PASS] single and swarm add honor and restore caller selection');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function testCodexMissingProfileFallback() {
   console.log('\n=== Testing Codex Missing Profile Fallback ===');
   const tmp = mkdtempSync(join(tmpdir(), 'p1-profile-'));
@@ -494,6 +636,69 @@ async function testCrossEngineBoardAndConcurrency() {
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+async function testDshPrefsAndOverride() {
+  console.log('\n=== Testing DSH preferences and dispatch overrides ===');
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-prefs-'));
+  try {
+    const home = join(tmp, 'home');
+    const prefsFile = join(home, 'worker-prefs.json');
+    const defaults = { tier: 'auto', effort: '', updatedAt: null };
+    const status = await getStatus({}, { dshHome: home, appDataDirs: [], apiKey: null });
+    assert.deepEqual(status.prefs, defaults);
+    assert.deepEqual(status.tiers, [
+      { id: 'flash', model: 'deepseek-flash', efforts: ['low', 'high', 'max'], available: true },
+      { id: 'pro', model: 'deepseek-v4-pro', efforts: ['high', 'max'], available: true }
+    ]);
+    assert.deepEqual(readTierCatalog(tmp).map(t => ({ efforts: t.efforts, available: t.available })), [
+      { efforts: [], available: false }, { efforts: [], available: false }
+    ]);
+    mkdirSync(home, { recursive: true });
+    writeFileSync(prefsFile, '{broken');
+    assert.deepEqual(readDshPrefs(home), defaults);
+    const updated = updateDshPrefs({ tier: 'pro', effort: 'max' }, { dshHome: home });
+    assert.equal(updated.ok, true);
+    assert.deepEqual(JSON.parse(readFileSync(prefsFile, 'utf8')), updated.prefs);
+    assert.equal(statSync(prefsFile).mode & 0o777, 0o600);
+    assert.deepEqual(resolveDshSelection(home, { tier: 'flash', effort: 'low' }), { tier: 'pro', effort: 'max', overriddenByPrefs: { tier: true, effort: true } });
+    for (const patch of [{ tier: 'turbo' }, { effort: 'medium' }, { updatedAt: 'fake' }, null, []]) {
+      assert.ok(updateDshPrefs(patch, { dshHome: home }).error);
+      assert.deepEqual(JSON.parse(readFileSync(prefsFile, 'utf8')), updated.prefs);
+    }
+
+    const repo = initTempGitRepo(tmp).repo;
+    const fakeBin = join(tmp, 'fake-dsh');
+    const argsLog = join(tmp, 'args.jsonl');
+    writeFileSync(fakeBin, `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(process.env.ARGS_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\nconsole.log(JSON.stringify({type:'final', text:'ok'}));\n`);
+    chmodSync(fakeBin, 0o755);
+    const env = { DSH_HOME: home, DSH_BIN: fakeBin, ARGS_LOG: argsLog, DSH_PATCH_PATH: '', DSH_USE_ENV_AUTH: '1', DEEPSEEK_API_KEY: '' };
+    const call = (args, input) => {
+      const result = run('node', [DSH_DISPATCH, ...args], { env, input });
+      assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
+      return result;
+    };
+    const spec = name => JSON.stringify([{ name, tier: 'flash', effort: 'low', brief: 'verify prefs' }]);
+    call(['single', '--cwd', repo, '--tier', 'flash', '--effort', 'low', '-'], 'verify\n');
+    const init = call(['swarm', 'init', '--cwd', repo, '--title', 'Preference Test']);
+    const id = init.stdout.match(/swarm:\s+(\S+)/i)[1];
+    call(['swarm', 'add', '--swarm', id, '-'], spec('forced'));
+    call(['swarm', 'wake', '--swarm', id, '-'], JSON.stringify([{ name: 'forced', tier: 'flash', effort: 'low', message: 'wake' }]));
+    call(['swarm', 'run', '--cwd', repo, '--title', 'Run preference test', '-'], spec('run-worker'));
+    let calls = readFileSync(argsLog, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(calls.length, 4);
+    for (const args of calls) assert.ok(args.some(arg => arg.endsWith('/pro-max.yml')), JSON.stringify(args));
+    assert.equal(updateDshPrefs({ tier: 'auto', effort: '' }, { dshHome: home }).ok, true);
+    call(['single', '--cwd', repo, '--tier', 'flash', '--effort', 'low', '-'], 'verify\n');
+    call(['swarm', 'add', '--swarm', id, '-'], spec('restored'));
+    calls = readFileSync(argsLog, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(calls.length, 6);
+    for (const args of calls.slice(4)) {
+      assert.ok(args.some(arg => arg.endsWith('/effort-low.yml')), JSON.stringify(args));
+      assert.ok(!args.some(arg => arg.endsWith('/pro-max.yml')), JSON.stringify(args));
+    }
+    console.log('  [PASS] preferences, catalog, validation, and single/swarm override and restore');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
 async function testDshSidecarPlanA() {
@@ -683,6 +888,7 @@ async function main() {
   }
   console.log('[PASS] node --check passed on all 4 .mjs files');
 
+  await testCodexProQuotaAndPrefs();
   await testNestedSeatbeltAndBlockedStatus();
   await testEngine('codex-worker', CODEX_DISPATCH, 'CODEX_HOME');
   await testEngine('dsh-worker', DSH_DISPATCH, 'DSH_HOME');
@@ -700,6 +906,7 @@ async function main() {
   ]);
   await testCrossEngineBoardAndConcurrency();
   await testCodexMissingProfileFallback();
+  await testDshPrefsAndOverride();
   await testDshSidecarPlanA();
   await testDshAuthAndCost();
   const { runContractLint } = await import('./contract-lint.mjs');

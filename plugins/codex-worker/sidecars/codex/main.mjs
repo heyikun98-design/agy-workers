@@ -9,6 +9,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const { Logs } = require('../../lib/logs.cjs');
 
+const prefsApi = require('../../lib/prefs.cjs');
+
 const CODEX_HOME = process.env.CODEX_HOME || join(homedir(), '.codex');
 const SWARMS_DIR = join(CODEX_HOME, 'swarms');
 const CURRENT_SWARM_FILE = join(SWARMS_DIR, 'current.json');
@@ -172,7 +174,8 @@ async function getStatus(query = {}, options = {}) {
   const workspaces=parseWorkspaces(query.workspaces);
   const evidence=conversationId ? transcriptEvidence(conversationId, options.appDataDirs || appDataDefaults()) : {ownedSwarmIds:new Set(),rawWorkerTitles:new Set()};
   const now=Date.now();
-  const { quota, agents, recentWorkers, unreadable }=await new Logs(home).scan();
+  const scanResult=await new Logs(home).scan();
+  const { quota = {}, agents, recentWorkers, unreadable }=scanResult;
   const swarms=[]; try { for (const e of readdirSync(swarmsDir, {withFileTypes:true})) { if (!e.isDirectory() || e.name === 'by-conversation') continue; const data=readJson(join(swarmsDir,e.name,'swarm.json'), null); if (data?.swarmId === e.name) swarms.push(data); } } catch {}
   const state=readJson(join(home,'codex-worker-state.json'), {}), tasks=Array.isArray(state) ? state : (Array.isArray(state.tasks) ? state.tasks : []);
   const knownOther = new Set();
@@ -202,14 +205,20 @@ async function getStatus(query = {}, options = {}) {
   if (selected) { info=readSwarm(selected.data,swarmsDir); displayedAgents=[...selected.workers, ...liveSingle]; }
   else displayedAgents=liveSingle.length ? liveSingle : singles.slice(0,1);
   const runningCount=displayedAgents.filter(a=>a.status==='running').length;
-  return { quota:[{bucket:'5h',title:'5 小时剩余',...formatRemainingQuota(quota['5h'],now)},{bucket:'Week',title:'一周剩余',...formatRemainingQuota(quota['Week'],now)}], swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal}:null, displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, boardPosts:info?.boardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString() };
+  return { quota:[['5h','5 小时剩余'],['Week','一周剩余']].filter(([bucket]) => quota[bucket] != null).map(([bucket,title]) => ({bucket,title,...formatRemainingQuota(quota[bucket],now)})), planType:scanResult.planType || '', prefs:prefsApi.readPrefs(home), profiles:prefsApi.readProfileCatalog(home), swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal}:null, displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, boardPosts:info?.boardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString() };
 }
-export { getStatus, transcriptEvidence, parseWorkspaces, isPidAlive };
+function updatePrefs(body = {}, options = {}) {
+  const home = options.codexHome || CODEX_HOME;
+  try { return { ok: true, prefs: prefsApi.writePrefs(home, body), profiles: prefsApi.readProfileCatalog(home) }; }
+  catch (err) { return { error: String(err.message || err) }; }
+}
+export { getStatus, updatePrefs, transcriptEvidence, parseWorkspaces, isPidAlive };
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const { Response, SidecarApp } = await import('sidecar_sdk');
   const app=new SidecarApp();
   app.page('/',()=>new Response(readFileSync(join(HERE,'index.html'),'utf8'),{contentType:'text/html'}));
   app.page('/logo.svg',()=>new Response(readFileSync(join(HERE,'../../assets/logo.svg'),'utf8'),{contentType:'image/svg+xml'}));
   app.api('/api/status',async query=>{ try { return await getStatus(query); } catch (err) { return {error:String(err.message || err),quota:[],displayedAgents:[],boardPosts:[]}; } },'GET');
+  app.api('/api/prefs', body => updatePrefs(body), 'POST');
   app.run();
 }

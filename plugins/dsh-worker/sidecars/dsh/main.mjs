@@ -4,8 +4,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readPrefs, writePrefs, readTierCatalog } from '../../lib/prefs.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = resolve(HERE, '../..');
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh');
 
 const sessionCache = new Map();
@@ -355,6 +357,8 @@ export async function getStatus(query = {}, options = {}) {
   const cacheDenominator = usageSummary.inputTokens + usageSummary.cacheReadTokens;
 
   return {
+    prefs: readPrefs(dshHome),
+    tiers: readTierCatalog(PLUGIN_ROOT),
     authMode: auth.mode === 'api' ? 'API Key' : 'Desktop',
     displayState,
     runningCount,
@@ -368,6 +372,11 @@ export async function getStatus(query = {}, options = {}) {
   };
 }
 
+export function updatePrefs(body, options = {}) {
+  try { return { ok: true, prefs: writePrefs(options.dshHome || DSH_HOME, body), tiers: readTierCatalog(PLUGIN_ROOT) }; }
+  catch (error) { return { error: String(error.message || error) }; }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const { Response, SidecarApp } = await import('sidecar_sdk');
   const app = new SidecarApp();
@@ -377,5 +386,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     try { return await getStatus(query); }
     catch (err) { return { error: String(err.message || err), displayedAgents: [], boardPosts: [], sessions: [] }; }
   }, 'GET');
+  app.api('/api/prefs', body => updatePrefs(body), 'POST');
   app.run();
 }

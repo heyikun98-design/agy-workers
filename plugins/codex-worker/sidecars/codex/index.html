@@ -37,6 +37,9 @@
   .pill.sol { color: var(--sol); background: color-mix(in srgb, var(--sol) 12%, transparent); }
   .meta { margin: 3px 0 0 14px; display: flex; gap: 5px; flex-wrap: wrap; color: var(--dim); font: 10.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; } .meta-sep { opacity: .45; } .meta-status { margin-left: auto; }
   .board-controls { gap: 6px; font-weight: 400; letter-spacing: 0; } .segments { display: flex; padding: 2px; border-radius: 5px; background: var(--surface); } .segments button { padding: 2px 6px; font-size: 10.5px; border-radius: 3px; } .segments button[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+  .model-row { display: flex; align-items: center; gap: 7px; margin-top: 7px; } .model-label { width: 38px; flex: none; color: var(--dim); font-size: 10.5px; }
+  .model-row .segments { flex-wrap: wrap; } .segments button:disabled { opacity: .35; cursor: not-allowed; }
+  .model-status { margin-top: 7px; color: var(--dim); font-size: 10.5px; overflow-wrap: anywhere; } .model-status.locked { color: var(--sol); } .model-status button { color: var(--fg); text-decoration: underline; font-size: 10.5px; } .model-error { color: var(--red); font-size: 10.5px; margin-top: 4px; }
   .timeline { margin: 9px 0 0 2px; border-left: 1px solid var(--line); }
   .post { position: relative; padding: 0 2px 13px 14px; min-width: 0; } .post:last-child { padding-bottom: 0; }
   .post::before { content: ''; position: absolute; left: -3px; top: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--dim); }
@@ -57,7 +60,12 @@
 <body>
 <main>
   <div class="top"><div class="title"><img src="/logo.svg" class="brand" alt="OpenAI"><span id="dot" class="dot"></span><span>Codex Worker</span><span id="agentState" class="state-badge">idle</span></div><button id="refresh" class="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.4-3"/></svg></button></div>
-  <div class="sec" style="margin-top:0"><div class="sec-h">QUOTA</div><div id="quota"><div class="empty">Loading…</div></div></div>
+  <div class="sec" style="margin-top:0"><div class="sec-h"><span>QUOTA</span><span id="planType" class="state-badge" hidden></span></div><div id="quota"><div class="empty">Loading…</div></div></div>
+  <div class="sec"><div class="sec-h">MODEL</div>
+    <div class="model-row"><span class="model-label">Profile</span><div id="profiles" class="segments"></div></div>
+    <div class="model-row"><span class="model-label">Effort</span><div id="efforts" class="segments"></div></div>
+    <div id="modelStatus" class="model-status"></div><div id="modelError" class="model-error" role="alert" hidden></div>
+  </div>
   <div id="swarmBanner" class="swarm" hidden><div class="swarm-title" id="swarmTitle"></div><div class="swarm-goal" id="swarmGoal"></div></div>
   <div class="sec"><div class="sec-h"><span>AGENTS</span></div><div id="agents"><div class="empty">Loading…</div></div></div>
   <div class="sec" id="boardSec" hidden><div class="sec-h"><span>BOARD</span><div class="board-controls"><span id="boardCount"></span><div class="segments"><button id="filterAll" aria-pressed="true">All</button><button id="filterReports" aria-pressed="false">Reports</button></div></div></div><div id="board" class="timeline"></div></div>
@@ -80,6 +88,57 @@ const expanded = new Set();
 let boardFilter = 'all';
 let boardPosts = [];
 let lastSwarmId = null;
+let prefs = { profile: 'auto', reasoningEffort: '' }, profiles = [];
+let prefsVersion = 0, pendingPatches = [], saving = false;
+const fetchApi = (...args) => (window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch)(...args);
+function renderPrefs() {
+  $('profiles').innerHTML = ['auto', 'default', 'luna', 'terra', 'sol'].map(id => {
+    const entry = profiles.find(p => p.id === id);
+    const disabled = id !== 'auto' && (!entry || entry.available === false);
+    return `<button data-profile="${id}" aria-pressed="${prefs.profile === id}" ${disabled ? 'disabled' : ''} title="${esc(id === 'auto' ? '自动按任务选档' : (entry?.model || '不可用'))}">${id === 'auto' ? 'Auto' : id}</button>`;
+  }).join('');
+  $('efforts').innerHTML = ['', 'low', 'medium', 'high', 'xhigh', 'max'].map(id => `<button data-effort="${id}" aria-pressed="${prefs.reasoningEffort === id}">${id || 'Auto'}</button>`).join('');
+  const locked = prefs.profile !== 'auto' || !!prefs.reasoningEffort;
+  const entry = profiles.find(p => p.id === prefs.profile);
+  $('modelStatus').className = 'model-status' + (locked ? ' locked' : '');
+  $('modelStatus').innerHTML = locked ? `覆盖生效：${esc(prefs.profile)} (${esc(entry?.model || (prefs.profile === 'auto' ? '自动' : '未知模型'))}) · ${esc(prefs.reasoningEffort || '默认')} <button id="resetPrefs">恢复 Auto</button>` : '自动按任务选档';
+  if (locked) $('resetPrefs').onclick = () => submitPrefs({ profile: 'auto', reasoningEffort: '' });
+}
+async function submitPrefs(patch) {
+  prefsVersion++;
+  prefs = { ...prefs, ...patch };
+  pendingPatches.push(patch);
+  $('modelError').hidden = true;
+  renderPrefs();
+  if (saving) return;
+  saving = true;
+  while (pendingPatches.length) {
+    const current = pendingPatches.shift();
+    try {
+      const response = await fetchApi('/api/prefs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(current) });
+      const result = await response.json();
+      if (!response.ok || result.error || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      profiles = result.profiles || profiles;
+      prefs = pendingPatches.reduce((state, next) => ({ ...state, ...next }), result.prefs);
+    } catch (error) {
+      $('modelError').textContent = `保存失败：${error.message}`;
+      $('modelError').hidden = false;
+      try {
+        const response = await fetchApi('/api/status');
+        const status = await response.json();
+        if (status.prefs) prefs = pendingPatches.reduce((state, next) => ({ ...state, ...next }), status.prefs);
+        if (status.profiles) profiles = status.profiles;
+      } catch {}
+    }
+    renderPrefs();
+  }
+  saving = false;
+  prefsVersion++;
+}
+$('profiles').onclick = e => { const button = e.target.closest('[data-profile]'); if (button && !button.disabled) submitPrefs({ profile: button.dataset.profile }); };
+$('efforts').onclick = e => { const button = e.target.closest('[data-effort]'); if (button) submitPrefs({ reasoningEffort: button.dataset.effort }); };
+renderPrefs();
+
 const getConversationId = () => window.sidecar?.conversationId || new URLSearchParams(location.search).get('conversationId') || '';
 let workspaceUris = [];
 async function updateWorkspaces() {
@@ -114,10 +173,14 @@ $('filterAll').onclick = () => { boardFilter = 'all'; renderBoard(); };
 $('filterReports').onclick = () => { boardFilter = 'reports'; renderBoard(); };
 async function load() {
   try {
+    const requestVersion = prefsVersion;
     const params = new URLSearchParams({ conversationId: getConversationId(), workspaces: JSON.stringify(workspaceUris) });
-    const fetchStatus = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
-    const r = await fetchStatus('/api/status?' + params);
+    const r = await fetchApi('/api/status?' + params);
     const d = await r.json();
+    if (!saving && requestVersion === prefsVersion && d.prefs) { prefs = d.prefs; profiles = d.profiles || []; renderPrefs(); }
+    const plan = String(d.planType || '');
+    $('planType').hidden = !plan;
+    $('planType').textContent = /^pro/i.test(plan) ? 'Pro' : /^plus$/i.test(plan) ? 'Plus' : plan;
     const isActive = d.displayState === 'active';
     $('dot').className = 'dot ' + (isActive ? 'active' : 'done');
     $('agentState').textContent = isActive ? `${d.runningCount} working` : 'idle';

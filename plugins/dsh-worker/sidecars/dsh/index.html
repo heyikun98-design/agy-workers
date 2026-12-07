@@ -47,7 +47,15 @@
   .board-controls { gap: 6px; font-weight: 400; letter-spacing: normal; }
   .segments { display: flex; padding: 2px; border-radius: 5px; background: var(--surface); }
   .segments button { padding: 2px 6px; font-size: 10px; }
-  .segments button.selected { color: var(--fg); background: color-mix(in srgb, var(--fg) 10%, transparent); }
+  .segments button.selected, .segments button[aria-pressed="true"] { color: var(--fg); background: color-mix(in srgb, var(--fg) 10%, transparent); }
+  .model-row { display: flex; align-items: center; gap: 7px; margin-top: 7px; }
+  .model-label { width: 38px; flex: none; color: var(--dim); font-size: 10.5px; }
+  .model-row .segments { flex-wrap: wrap; }
+  .segments button:disabled { opacity: .35; cursor: not-allowed; }
+  .model-status { margin-top: 7px; color: var(--dim); font-size: 10.5px; overflow-wrap: anywhere; }
+  .model-status.locked { color: var(--pro); }
+  .model-status button { color: var(--fg); font-size: 10.5px; text-decoration: underline; }
+  .model-error { margin-top: 4px; color: var(--red); font-size: 10.5px; }
   #board { margin: 8px 0 0 3px; border-left: 1px solid var(--line); }
   .post { position: relative; padding: 0 0 13px 13px; }
   .post:last-child { padding-bottom: 0; }
@@ -105,6 +113,13 @@
   </div>
 
   <div class="sec">
+    <div class="sec-h">MODEL</div>
+    <div class="model-row"><span class="model-label">Tier</span><div id="tiers" class="segments"></div></div>
+    <div class="model-row"><span class="model-label">Effort</span><div id="efforts" class="segments"></div></div>
+    <div id="modelStatus" class="model-status"></div><div id="modelError" class="model-error" role="alert" hidden></div>
+  </div>
+
+  <div class="sec">
     <div class="sec-h">
       <span>AGENTS</span>
       <span id="agentState">—</span>
@@ -143,6 +158,57 @@ function getConversationId() {
 let workspaceUris = [];
 let currentSwarmId = null;
 const expanded = new Set();
+let prefs = { tier: 'auto', effort: '' }, tiers = [];
+let prefsVersion = 0, pendingPatches = [], saving = false;
+const fetchApi = (...args) => (window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch)(...args);
+function renderPrefs() {
+  $('tiers').innerHTML = ['auto', 'flash', 'pro'].map(id => {
+    const entry = tiers.find(t => t.id === id);
+    const disabled = id !== 'auto' && (!entry || entry.available === false);
+    return `<button data-tier="${id}" aria-pressed="${prefs.tier === id}" ${disabled ? 'disabled' : ''} title="${esc(id === 'auto' ? '自动按任务选档' : (entry?.model || '不可用'))}">${id === 'auto' ? 'Auto' : id}</button>`;
+  }).join('');
+  $('efforts').innerHTML = ['', 'low', 'high', 'max'].map(id => `<button data-effort="${id}" aria-pressed="${prefs.effort === id}">${id || 'Auto'}</button>`).join('');
+  const locked = prefs.tier !== 'auto' || !!prefs.effort;
+  const entry = tiers.find(t => t.id === prefs.tier);
+  const note = prefs.tier === 'pro' && prefs.effort === 'low' ? '（pro 实际按 high 执行）' : '';
+  $('modelStatus').className = 'model-status' + (locked ? ' locked' : '');
+  $('modelStatus').innerHTML = locked ? `覆盖生效：${esc(prefs.tier)} (${esc(entry?.model || (prefs.tier === 'auto' ? '自动' : '未知模型'))}) · ${esc(prefs.effort || '默认')} ${note} <button id="resetPrefs">恢复 Auto</button>` : '自动按任务选档';
+  if (locked) $('resetPrefs').onclick = () => submitPrefs({ tier: 'auto', effort: '' });
+}
+async function submitPrefs(patch) {
+  prefsVersion++;
+  prefs = { ...prefs, ...patch };
+  pendingPatches.push(patch);
+  $('modelError').hidden = true;
+  renderPrefs();
+  if (saving) return;
+  saving = true;
+  while (pendingPatches.length) {
+    const current = pendingPatches.shift();
+    try {
+      const response = await fetchApi('/api/prefs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(current) });
+      const result = await response.json();
+      if (!response.ok || result.error || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      tiers = result.tiers || tiers;
+      prefs = pendingPatches.reduce((state, next) => ({ ...state, ...next }), result.prefs);
+    } catch (error) {
+      $('modelError').textContent = `保存失败：${error.message}`;
+      $('modelError').hidden = false;
+      try {
+        const response = await fetchApi('/api/status');
+        const status = await response.json();
+        if (status.prefs) prefs = pendingPatches.reduce((state, next) => ({ ...state, ...next }), status.prefs);
+        if (status.tiers) tiers = status.tiers;
+      } catch {}
+    }
+    renderPrefs();
+  }
+  saving = false;
+  prefsVersion++;
+}
+$('tiers').onclick = e => { const button = e.target.closest('[data-tier]'); if (button && !button.disabled) submitPrefs({ tier: button.dataset.tier }); };
+$('efforts').onclick = e => { const button = e.target.closest('[data-effort]'); if (button) submitPrefs({ effort: button.dataset.effort }); };
+renderPrefs();
 window.sidecar?.onWorkspaceChange?.((uris) => { workspaceUris = Array.isArray(uris) ? uris : []; if (visible()) load(); });
 Promise.resolve(window.sidecar?.getWorkspaceUris?.()).then(uris => { if (Array.isArray(uris)) workspaceUris = uris; }).catch(() => {});
 function visible() { return !document.hidden && innerWidth > 0 && innerHeight > 0; }
@@ -182,10 +248,12 @@ $('filterReports').onclick = () => { boardFilter = 'reports'; renderBoard(); };
 
 async function load() {
   try {
+    const requestVersion = prefsVersion;
     const conversationId = getConversationId();
     const query = new URLSearchParams({ conversationId, workspaces: JSON.stringify(workspaceUris) });
-    const r = await (window.sidecar?.fetch ? window.sidecar.fetch(`/api/status?${query}`) : fetch(`/api/status?${query}`));
+    const r = await fetchApi(`/api/status?${query}`);
     const d = await r.json();
+    if (!saving && requestVersion === prefsVersion && d.prefs) { prefs = d.prefs; tiers = d.tiers || []; renderPrefs(); }
     const isActive = d.displayState === 'active';
     if ((d.swarm?.id || null) !== currentSwarmId) { expanded.clear(); currentSwarmId = d.swarm?.id || null; }
 

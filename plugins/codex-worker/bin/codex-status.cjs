@@ -11,7 +11,9 @@ async function status() {
   const now = Date.now();
   return [
     'CODEX QUOTA（已用）',
-    ...['5h', 'Week'].map(key => '  ' + key.padEnd(5) + ' ' + quotaLabel(quota[key], now)),
+    ...(['5h', 'Week'].some(key => Object.hasOwn(quota, key))
+      ? ['5h', 'Week'].filter(key => Object.hasOwn(quota, key)).map(key => '  ' + key.padEnd(5) + ' ' + quotaLabel(quota[key], now))
+      : ['  暂无额度数据']),
     'SUBAGENTS (' + agents.length + ')',
     ...agents.flatMap(agent => [
       '  🐝 ' + clean(agent.profile) + ' · ' + clean(agent.title) + ' · 上下文 '

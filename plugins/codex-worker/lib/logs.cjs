@@ -66,6 +66,7 @@ class Session {
     sawTurn = false;
     context;
     quota = {};
+    quotaSnapshot;
     source = '';
     cwd = '';
     sessionId = '';
@@ -191,11 +192,15 @@ class Session {
         const window = number(info?.model_context_window);
         if (used !== undefined && used >= 0 && window && window > 0)
             this.context = percent(100 * used / window);
-        const read = parseQuota(payload.rate_limits, observed);
-        for (const bucket of buckets) {
-            const quota = read[bucket];
-            if (quota && (this.quota[bucket]?.observed ?? 0) <= observed)
-                this.quota[bucket] = quota;
+        const limits = fields(payload.rate_limits);
+        const id = limits?.limit_id ?? limits?.limitId;
+        if (limits && (!id || id === 'codex') && Number.isFinite(observed)
+            && (!this.quotaSnapshot || this.quotaSnapshot.observed <= observed)) {
+            const parsed = parseQuota(limits, observed);
+            if (Object.keys(parsed).length > 0) {
+                this.quota = parsed;
+                this.quotaSnapshot = { quota: this.quota, planType: string(limits.plan_type ?? limits.planType), observed };
+            }
         }
     }
     agent() {
@@ -282,7 +287,7 @@ class Logs {
         }
     }
     async scan(now = Date.now()) {
-        const snapshot = { quota: {}, agents: [], recentWorkers: [], unreadable: false };
+        const snapshot = { quota: {}, planType: '', agents: [], recentWorkers: [], unreadable: false };
         const files = (await Promise.all(['sessions', 'archived_sessions'].map(async (folder) => {
             const directory = (0, node_path_1.join)(this.home, folder);
             try {
@@ -307,9 +312,10 @@ class Logs {
             }
         }))).flat().sort((a, b) => b.stats.mtimeMs - a.stats.mtimeMs);
         const seen = new Set();
+        let latestQuota;
         for (const { path, stats, archived } of files) {
             const active = !archived && now - stats.mtimeMs < activeFor;
-            const haveRecentQuota = buckets.every(key => (snapshot.quota[key]?.observed ?? 0) >= stats.mtimeMs);
+            const haveRecentQuota = latestQuota && latestQuota.observed >= stats.mtimeMs;
             if (!active && haveRecentQuota && snapshot.recentWorkers.length >= 80)
                 continue;
             seen.add(path);
@@ -322,10 +328,10 @@ class Logs {
                     const end = log.finishedAt || stats.mtimeMs;
                     snapshot.recentWorkers.push({ isWorker: Boolean(log.worker), sessionId: log.sessionId, cwd: log.cwd, profile: log.worker?.profile || log.model || 'Codex', title: log.worker?.title || short(log.agentName) || '子代理', context: log.context, totalTokens: log.totalTokens, startedAt: log.startedAt, finishedAt: end, elapsedSec: log.startedAt ? Math.max(0, (end - log.startedAt) / 1000) : undefined });
                 }
-                for (const key of buckets) {
-                    const quota = log.quota[key];
-                    if (quota && (snapshot.quota[key]?.observed ?? 0) < quota.observed)
-                        snapshot.quota[key] = quota;
+                if (log.quotaSnapshot && (!latestQuota || log.quotaSnapshot.observed > latestQuota.observed)) {
+                    latestQuota = log.quotaSnapshot;
+                    snapshot.quota = latestQuota.quota;
+                    snapshot.planType = latestQuota.planType;
                 }
             }
             catch (error) {

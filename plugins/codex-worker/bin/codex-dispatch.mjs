@@ -4,10 +4,11 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFile
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { resolveWorkerSelection } from '../lib/prefs.cjs';
 
 const DEFAULT_CODEX_BIN = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
 const VALID_PROFILES = new Set(['default', 'luna', 'terra', 'sol']);
-const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const CODEX_HOME = process.env.CODEX_HOME || join(homedir(), '.codex');
 const SWARMS_DIR = process.env.CODEX_SWARM_ROOT ? resolve(process.env.CODEX_SWARM_ROOT) : join(CODEX_HOME, 'swarms');
 const CURRENT_SWARM_FILE = join(SWARMS_DIR, 'current.json');
@@ -76,7 +77,7 @@ function normalizeEffort(effort) {
   const val = String(effort).trim().toLowerCase();
   if (!val) return '';
   if (!VALID_EFFORTS.has(val)) {
-    throw new Error(`Unsupported reasoning effort "${effort}". Expected: low, medium, high, xhigh.`);
+    throw new Error(`Unsupported reasoning effort "${effort}". Expected: low, medium, high, xhigh, max.`);
   }
   return val;
 }
@@ -422,12 +423,12 @@ function readInput(inputFile) {
 // Parse and validate specs BEFORE creating swarm state, so bad JSON/effort never
 // leaves an empty shell swarm directory behind.
 function parseSwarmSpecs(opts) {
-  normalizeEffort(opts.reasoningEffort);
+  normalizeEffort(resolveWorkerSelection(CODEX_HOME, { reasoningEffort: opts.reasoningEffort }).reasoningEffort);
   const parsed = JSON.parse(readInput(opts.inputFile).trim());
   const specs = Array.isArray(parsed) ? parsed : [parsed];
   for (const s of specs) {
     if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('Each swarm spec must be a JSON object.');
-    normalizeEffort(s.reasoningEffort || opts.reasoningEffort);
+    normalizeEffort(resolveWorkerSelection(CODEX_HOME, { reasoningEffort: s.reasoningEffort || opts.reasoningEffort }).reasoningEffort);
   }
   return specs;
 }
@@ -475,8 +476,9 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
 
   const prepared = specs.map((s, idx) => {
     const name = String(s.name || s.id || `worker-${idx + 1}`).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-    const profile = s.profile || 'default';
-    const reasoningEffort = normalizeEffort(s.reasoningEffort || opts.reasoningEffort);
+    const selection = resolveWorkerSelection(CODEX_HOME, { profile: s.profile || 'default', reasoningEffort: s.reasoningEffort || opts.reasoningEffort });
+    const profile = selection.profile;
+    const reasoningEffort = normalizeEffort(selection.reasoningEffort);
     const sandbox = s.sandbox || s.mode || (s.workspace === 'share' ? 'workspace-write' : 'read-only');
     const workspace = s.workspace === 'share' && baseIsGit ? 'share' : 'inherit';
     let worktreePath = '';
@@ -783,8 +785,9 @@ async function handleSwarm(argv) {
           results[idx] = { name: t.name, exitCode: 1, elapsedSec: '0.0', stdout: '', stderrTail: `Worker @${t.name} not found or already killed.` };
           continue;
         }
-        const profile = t.profile || w.profile;
-        const reasoningEffort = normalizeEffort(t.reasoningEffort || opts.reasoningEffort);
+        const selection = resolveWorkerSelection(CODEX_HOME, { profile: t.profile || w.profile, reasoningEffort: t.reasoningEffort || opts.reasoningEffort });
+        const profile = selection.profile;
+        const reasoningEffort = normalizeEffort(selection.reasoningEffort);
         const fresh = opts.fresh || t.fresh === true;
         if (fresh) w.sessionId = '';
         w.wakeCount = (w.wakeCount || 0) + 1;
@@ -989,6 +992,7 @@ async function handleSingle(argv) {
     else if (a === '--skip-git-repo-check') o.skip=true; else if (a === '--timeout') o.timeout=Number(argv[++i]); else if (a === '--max-chars') o.maxChars=Number(argv[++i]);
     else if (a === '-' || !a.startsWith('-')) o.input=a; else throw new Error(`Unknown option: ${a}`);
   }
+  Object.assign(o, resolveWorkerSelection(CODEX_HOME, { profile: o.profile, reasoningEffort: o.reasoningEffort }));
   const ag=resolveAgContext(o.conversation), prompt=readInput(o.input);
   if (o.resume && !o.sessionId) {
     let state; try { state=JSON.parse(readFileSync(STATE_FILE,'utf8')); } catch { state={}; }

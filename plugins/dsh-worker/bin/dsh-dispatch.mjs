@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { resolveWorkerSelection } from '../lib/prefs.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
@@ -442,9 +443,8 @@ function parseSwarmSpecs(opts) {
   const specs = Array.isArray(parsed) ? parsed : [parsed];
   for (const s of specs) {
     if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('Each swarm spec must be a JSON object.');
-    const tier = s.tier || 'flash';
+    const { tier, effort } = resolveWorkerSelection(DSH_HOME, { tier: s.tier || 'flash', effort: s.effort || 'high' });
     if (!VALID_TIERS.has(tier)) throw new Error(`Unsupported tier "${tier}". Expected: flash, pro.`);
-    const effort = s.effort || 'high';
     if (!VALID_EFFORTS.has(effort)) throw new Error(`Unsupported effort "${effort}". Expected: low, high, max.`);
   }
   return specs;
@@ -492,8 +492,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
   // Pre-register workers & post briefs publicly to board before launching
   const prepared = specs.map((s, idx) => {
     const name = String(s.name || s.id || `worker-${idx + 1}`).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-    const tier = s.tier || 'flash';
-    const effort = s.effort || 'high';
+    const { tier, effort } = resolveWorkerSelection(DSH_HOME, { tier: s.tier || 'flash', effort: s.effort || 'high' });
     const mode = s.mode || (s.workspace === 'share' ? 'workspace-write' : 'read-only');
     const workspace = s.workspace === 'share' && baseIsGit ? 'share' : 'inherit';
     let worktreePath = '';
@@ -801,8 +800,7 @@ async function handleSwarm(argv) {
         if (fresh) w.sessionId = '';
         w.wakeCount = (w.wakeCount || 0) + 1;
         if (w.wakeCount >= 2 && !fresh) console.error(`@${w.name}: consider recording a summary or using --fresh.`);
-        const tier = t.tier || w.tier;
-        const effort = t.effort || w.effort;
+        const { tier, effort } = resolveWorkerSelection(DSH_HOME, { tier: t.tier || w.tier, effort: t.effort || w.effort });
         const prevUsage = w.usage || {};
         w.tier = tier;
         w.effort = effort;
@@ -993,6 +991,7 @@ function parseSingleArgs(argv) {
 }
 
 async function handleSingle(opts) {
+  Object.assign(opts, resolveWorkerSelection(DSH_HOME, { tier: opts.tier, effort: opts.effort }));
   const ag = resolveAgContext(opts.conversationId);
   if (opts.resume && !opts.sessionId) {
     let tasks = []; try { tasks = JSON.parse(readFileSync(DSH_STATE_FILE, 'utf8')).tasks || []; } catch {}
