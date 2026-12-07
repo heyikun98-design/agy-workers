@@ -4,6 +4,9 @@ Notable changes to agy-workers are recorded here.
 
 ## [Unreleased]
 
+- Add a bilingual AI setup entry point, an acceptance playbook, and reusable rules and Codex profile guidance.
+- Add `--with-rules` to installation and uninstall, and extend `doctor.sh` with plugin enablement, rule checks, and live read-only `--smoke` verification.
+- Align both plugin manifests at version 0.2.0.
 - Guard the nested macOS Seatbelt boundary with preflight and report blocked workers correctly.
 - Classify 429 responses in reports and publish preliminary benchmark results with limitations and reproduction commands.
 - Add a demo walkthrough and an informational macOS sandbox diagnostic.

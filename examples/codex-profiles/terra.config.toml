@@ -1,3 +1,5 @@
-# Example model and reasoning effort; adjust for your account.
-model = "gpt-6.1-terra"
-model_reasoning_effort = "high"
+# Replace the example model placeholder with a model your local Codex account supports.
+# Omit this profile file to fall back automatically to the default Codex configuration.
+model = "replace-with-supported-model"
+# Use --reasoning-effort high at dispatch time for complex implementations.
+model_reasoning_effort = "medium"

@@ -1,3 +1,4 @@
-# Example model and reasoning effort; adjust for your account.
-model = "gpt-6.2-sol"
+# Replace the example model placeholder with a model your local Codex account supports.
+# Omit this profile file to fall back automatically to the default Codex configuration.
+model = "replace-with-supported-model"
 model_reasoning_effort = "high"

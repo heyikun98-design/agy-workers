@@ -17,6 +17,16 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
 
 ## 5 分钟快速开始
 
+### 让 AI 帮你一键配置
+
+在本地 AI 助手中打开此仓库，粘贴下方提示词。助手可按[配置手册](docs/AI_SETUP.md)完成安装和验收。
+
+```text
+按 docs/AI_SETUP.md 在这台机器上安装并验收 agy-workers。保留我现有的设置，需要我登录或操作 Antigravity 界面时请告诉我，最后用 YAML 回执汇报结果。
+```
+
+### 手动配置
+
 1. 安装 Node.js 20+、Git 和至少一个已认证的 Worker 引擎（见下方配置），然后克隆并安装：
 
    ```sh
@@ -24,6 +34,8 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
    cd agy-workers
    bash scripts/install.sh
    ```
+
+   使用 `bash scripts/install.sh --with-rules`，可将推荐的[全局规则](examples/rules/)一同安装到 `~/.gemini/config/rules`。模板涵盖 Worker Swarm 路由、自定义 Agent 规则、委派与验收。安装默认使用软链接，遇到冲突会拒绝覆盖。加 `--copy` 可改用复制，加 `--dry-run` 可预览。
 
    也可手动创建软链接（保留克隆目录；目标已存在时请先处理）：
 
@@ -37,7 +49,10 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
 
    ```sh
    bash scripts/doctor.sh
+   bash scripts/doctor.sh --smoke
    ```
+
+   第一条命令检查本地依赖、插件启用状态和规则。第二条命令发起真实只读 Worker 调用，检查认证、沙盒启动和 YAML 回执。可用 `--engine auto`（默认）、`--engine codex`、`--engine dsh` 或 `--engine all` 选择验收范围。
 
 3. 在项目的 Antigravity 对话中试用以下任一指令：
 
@@ -47,7 +62,7 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
    /swarm /codex-worker 并行独立审查 API 和测试，报告发现并附上文件位置。
    ```
 
-卸载插件时，在克隆目录运行 `bash scripts/uninstall.sh`。用户凭据和引擎数据会保留。
+在克隆目录运行 `bash scripts/uninstall.sh` 可卸载插件。使用 `bash scripts/uninstall.sh --with-rules` 可同时移除推荐规则文件。加 `--dry-run` 可预览。用户凭据和引擎数据会保留。
 
 ## 初步基准测试结果
 
@@ -78,7 +93,7 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
 ## 依赖与配置
 
 - Node.js **20 或更高版本**、Git，以及支持插件的 Antigravity。
-- 安装并登录 Codex CLI。可选地将 [`examples/codex-profiles/`](examples/codex-profiles/) 中需要的文件复制到 `~/.codex/` 或 `$CODEX_HOME/`；缺少对应 profile 时回退到 Codex 默认配置。
+- 安装并登录 Codex CLI。可选的 `luna`、`terra` 和 `sol` profile 放在 `~/.codex/` 或 `$CODEX_HOME/`。模板中的 `model` 值是占位示例，填写前先确认当前登录账号可以使用哪些模型。缺少对应 profile 时使用 Codex 默认配置。详见 [profile 配置指南](examples/codex-profiles/README.md)。
 - 安装 DeepSeek Harness（`dsh`）。dsh-worker 默认使用 Desktop 认证。设置 `DEEPSEEK_API_KEY` 可使用 API Key 模式（可选 `DEEPSEEK_BASE_URL`）；也可在 `~/.dsh/worker-auth.json` 中写入 `{"mode":"api","apiKey":"YOUR_API_KEY"}`。将文件的 `mode` 设为 `desktop` 可切回；环境变量密钥优先。API Key 模式会在 Sidecar 显示可用 API 余额。
 - 设置 `CODEX_BIN` 或 `DSH_BIN` 为可执行文件路径，可覆盖自动查找。
 
@@ -108,6 +123,8 @@ Swarm 状态和留言板默认保存在 `~/.codex/swarms/` 和 `~/.dsh/swarms/`�
 
 ```sh
 node tests/verify.mjs
+node tests/scripts.verify.mjs
+node tests/contract-lint.mjs
 ```
 
 ## 参与贡献 / 许可证

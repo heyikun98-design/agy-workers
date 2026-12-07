@@ -17,6 +17,16 @@ Keep orchestration in Antigravity while delegating execution to the engine that 
 
 ## 5-Minute Quick Start
 
+### Let Your AI Set This Up
+
+Open this repository in your local AI assistant and paste this prompt. The assistant can follow [the setup playbook](docs/AI_SETUP.md) from installation through acceptance.
+
+```text
+Follow docs/AI_SETUP.md to install and verify agy-workers on this machine. Preserve my existing settings, tell me when a sign-in or Antigravity UI step needs my input, and report the results in a YAML receipt.
+```
+
+### Manual setup
+
 1. Install Node.js 20+, Git, and at least one authenticated worker engine (see configuration below), then clone and install:
 
    ```sh
@@ -24,6 +34,8 @@ Keep orchestration in Antigravity while delegating execution to the engine that 
    cd agy-workers
    bash scripts/install.sh
    ```
+
+   Use `bash scripts/install.sh --with-rules` to also install the recommended [global rules](examples/rules/) in `~/.gemini/config/rules`. The templates cover worker swarm routing, the custom agent policy, and delegation and verification. Installation defaults to symlinks and refuses to overwrite conflicts. Add `--copy` for copies or `--dry-run` to preview.
 
    Manual symlink alternative (keep the clone in place; resolve existing destinations first):
 
@@ -37,7 +49,10 @@ Keep orchestration in Antigravity while delegating execution to the engine that 
 
    ```sh
    bash scripts/doctor.sh
+   bash scripts/doctor.sh --smoke
    ```
+
+   The first command checks local prerequisites, plugin enablement, and rules. The second makes real read-only worker calls to check authentication, sandbox startup, and YAML receipts. Use `--engine auto` (default), `--engine codex`, `--engine dsh`, or `--engine all` to select coverage.
 
 3. In an Antigravity conversation opened on your project, try one of these:
 
@@ -47,7 +62,7 @@ Keep orchestration in Antigravity while delegating execution to the engine that 
    /swarm /codex-worker Independently review the API and tests, then report findings with file references.
    ```
 
-To remove the installed plugins, run `bash scripts/uninstall.sh` from the clone. User credentials and engine data are retained.
+Run `bash scripts/uninstall.sh` from the clone to remove the plugins. Use `bash scripts/uninstall.sh --with-rules` to also remove the recommended rule files. Add `--dry-run` to preview. User credentials and engine data are retained.
 
 ## Preliminary Benchmark Results
 
@@ -78,7 +93,7 @@ Across three scenarios at `4f17032` (one run per group), the new Skill passed al
 ## Requirements & Configuration
 
 - Node.js **20 or later** and Git; Antigravity with plugin support.
-- Install and log in to Codex CLI. Optionally copy desired files from [`examples/codex-profiles/`](examples/codex-profiles/) to `~/.codex/` or `$CODEX_HOME/`; missing profiles fall back to the default Codex configuration.
+- Install and log in to Codex CLI. Optional `luna`, `terra`, and `sol` profiles go in `~/.codex/` or `$CODEX_HOME/`. Template `model` values are placeholders. Check which models your signed-in account can use before filling them in. Missing profiles use the default Codex configuration. See the [profile guide](examples/codex-profiles/README.md).
 - Install DeepSeek Harness (`dsh`). dsh-worker defaults to Desktop authentication. Set `DEEPSEEK_API_KEY` for API Key mode (optionally `DEEPSEEK_BASE_URL`), or put `{"mode":"api","apiKey":"YOUR_API_KEY"}` in `~/.dsh/worker-auth.json`. Set its `mode` to `desktop` to switch back; the environment key takes precedence. API Key mode displays available API balance in the sidecar.
 - Set `CODEX_BIN` or `DSH_BIN` to an executable path to override discovery.
 
@@ -108,8 +123,10 @@ Swarm state and boards default to `~/.codex/swarms/` and `~/.dsh/swarms/` (or th
 
 ```sh
 node tests/verify.mjs
+node tests/scripts.verify.mjs
+node tests/contract-lint.mjs
 ```
 
 ## Contributing / License
 
-Contributions and issue reports are welcome. Run the verification command above before submitting changes. Licensed under the [MIT License](LICENSE).
+Contributions and issue reports are welcome. Run the verification commands above before submitting changes. Licensed under the [MIT License](LICENSE).
