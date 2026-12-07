@@ -6,8 +6,6 @@ Notable changes to agy-workers are recorded here.
 
 - Upgrade both `codex-worker` and `dsh-worker` sidecars with Swarm-style delegation flow, live activity cards, board agent filtering, and collapsible model controls.
 - Add explicit Codex model selection (`--model` / JSON `model`, wake/resume inheritance) and a cached-model selector in the Codex sidecar with persisted overrides; document `dsh` model-selection limitations.
-
-- 2026-12-07 (Codex): Add a source-pinned [DeerFlow dispatch and budget research note](docs/DEERFLOW_DISPATCH_INSIGHTS.md), including proposed agy-workers experiments and verification limits; no runtime behavior changes.
 - Add a bilingual AI setup entry point, an acceptance playbook, and reusable rules and Codex profile guidance.
 - Add `--with-rules` to installation and uninstall, and extend `doctor.sh` with plugin enablement, rule checks, and live read-only `--smoke` verification.
 - Align both plugin manifests at version 0.2.0.
