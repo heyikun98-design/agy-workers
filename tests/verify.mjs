@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { estimateCostCny, isPeakBeijing, resolveAuthConfig, fetchApiBalance, getStatus, updatePrefs as updateDshPrefs } from '../plugins/dsh-worker/sidecars/dsh/main.mjs';
 import { readPrefs as readDshPrefs, readTierCatalog, resolveWorkerSelection as resolveDshSelection } from '../plugins/dsh-worker/lib/prefs.mjs';
 
@@ -563,6 +564,160 @@ async function testCodexProQuotaAndPrefs() {
   }
 }
 
+async function testCodexModelPreferences() {
+  console.log('\n=== Testing Codex model catalog and preferences ===');
+  const tmp = mkdtempSync(join(tmpdir(), 'codex-model-prefs-'));
+  try {
+    const prefs = require('../plugins/codex-worker/lib/prefs.cjs');
+    const cache = join(tmp, 'models_cache.json');
+    writeFileSync(join(tmp, 'config.toml'), 'model = "profile-only"\n');
+    writeFileSync(join(tmp, 'terra.config.toml'), 'model = "model-a"\n');
+    writeFileSync(join(tmp, 'sol.config.toml'), 'model = "profile-only"\n');
+    const fallback = [{ slug: 'profile-only', displayName: 'profile-only' }, { slug: 'model-a', displayName: 'model-a' }];
+    assert.deepEqual(prefs.readModelCatalog(tmp), fallback);
+    writeFileSync(cache, '{bad'); assert.deepEqual(prefs.readModelCatalog(tmp), fallback);
+    writeFileSync(cache, JSON.stringify({ models: [
+      { slug: 'model-b', display_name: 'Model B', visibility: 'list', priority: 2 },
+      { slug: 'hidden', visibility: 'hide', priority: 0 },
+      { slug: 'other-visibility', visibility: 'api', priority: 0 },
+      { slug: 'model-a', display_name: 'Model A', visibility: 'list', priority: 1 },
+      { slug: 'no-priority', display_name: 'No priority' },
+      { slug: 'model-a', display_name: 'Duplicate', priority: 5 },
+      { slug: 'bad slug', visibility: 'list', priority: -1 }, null
+    ] }));
+    const catalog = [
+      { slug: 'model-a', displayName: 'Model A' }, { slug: 'model-b', displayName: 'Model B' },
+      { slug: 'no-priority', displayName: 'No priority' }, { slug: 'profile-only', displayName: 'profile-only' }
+    ];
+    assert.deepEqual(prefs.readModelCatalog(tmp), catalog);
+    assert.equal(prefs.readPrefs(tmp).model, '');
+    assert.equal(prefs.writePrefs(tmp, { model: 'future/model-v8' }).model, 'future/model-v8');
+    assert.equal(prefs.readPrefs(tmp).model, 'future/model-v8');
+    assert.equal(prefs.resolveWorkerSelection(tmp, { model: 'caller' }).model, 'future/model-v8');
+    assert.equal(prefs.resolveWorkerSelection(tmp, { model: 'caller' }).overriddenByPrefs.model, true);
+    for (const invalid of [' ', ' leading', 'x y', 'x\ny', '-model', null, 42]) assert.throws(() => prefs.writePrefs(tmp, { model: invalid }), /Invalid model/);
+    assert.equal(prefs.readPrefs(tmp).model, 'future/model-v8');
+    assert.equal(prefs.writePrefs(tmp, { model: '' }).model, '');
+    assert.equal(prefs.resolveWorkerSelection(tmp, { model: 'caller' }).model, 'caller');
+    assert.equal(prefs.resolveWorkerSelection(tmp, {}).model, '');
+    assert.equal(prefs.resolveWorkerSelection(tmp, {}).overriddenByPrefs.model, false);
+    const sidecar = await import(CODEX_MAIN);
+    const options = { codexHome: tmp, appDataDirs: [] };
+    assert.deepEqual((await sidecar.getStatus({}, options)).models, catalog);
+    const response = sidecar.updatePrefs({ model: 'missing-from-cache' }, options);
+    assert.equal(response.prefs.model, 'missing-from-cache'); assert.deepEqual(response.models, catalog);
+    assert.match(sidecar.updatePrefs({ model: 'bad model' }, options).error, /Invalid model/);
+    assert.equal((await sidecar.getStatus({}, options)).prefs.model, 'missing-from-cache');
+
+    // Exercise rendering and reset without a desktop host or a browser dependency.
+    const html = readFileSync(fileURLToPath(new URL('../plugins/codex-worker/sidecars/codex/index.html', import.meta.url)), 'utf8');
+    assert.match(html, /<select id="modelSelect"/);
+    const script = html.split('<script>')[1].split('async function submitPrefs')[0];
+    const elements = Object.fromEntries(['profiles', 'efforts', 'modelSelect', 'modelStatus', 'resetPrefs'].map(id => [id, {}]));
+    const patches = [];
+    const context = { document: { getElementById: id => elements[id] }, window: {}, submitPrefs: patch => patches.push(patch) };
+    runInNewContext(script + `\nprefs = { profile:'auto', model:'missing-from-cache', reasoningEffort:'' }; models = [{slug:'model-a', displayName:'Model A'}]; renderPrefs();`, context);
+    assert.ok(elements.modelSelect.innerHTML.includes("Auto (跟随 Profile)"));
+    assert.ok(elements.modelSelect.innerHTML.includes("Model A (model-a)"));
+    assert.match(elements.modelSelect.innerHTML, /missing-from-cache/);
+    assert.equal(elements.modelSelect.value, 'missing-from-cache');
+    assert.match(elements.modelStatus.innerHTML, /missing-from-cache/);
+    elements.resetPrefs.onclick();
+    assert.deepEqual(JSON.parse(JSON.stringify(patches[0])), { profile: 'auto', model: '', reasoningEffort: '' });
+    console.log('  [PASS] catalog, validated preferences, sidecar responses, and selector rendering');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+async function testCodexModelSelection() {
+  console.log('\n=== Testing Codex model selection and inheritance ===');
+  const tmp = mkdtempSync(join(tmpdir(), 'worker-model-'));
+  try {
+    const home = join(tmp, 'home'), log = join(tmp, 'args.jsonl'), bin = join(tmp, 'codex');
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, 'terra.config.toml'), 'model = "profile-model"\n');
+    writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(process.env.MODEL_TEST_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');
+console.log(JSON.stringify({type:'thread.started',thread_id:'model-session'}));
+console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'ok'}}));
+`);
+    chmodSync(bin, 0o755);
+    const env = { CODEX_HOME: home, CODEX_BIN: bin, MODEL_TEST_LOG: log, ANTIGRAVITY_CONVERSATION_ID: 'model-test' };
+    const call = (args, input = 'task') => run('node', [CODEX_DISPATCH, ...args], { env, input });
+    const last = () => JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1));
+    const assertModel = (expected, resumed = false) => {
+      const args = last(), i = args.indexOf('-m');
+      if (expected) { assert.notEqual(i, -1); assert.equal(args[i + 1], expected); }
+      else assert.equal(i, -1);
+      assert.equal(args.includes('resume'), resumed);
+    };
+    let r = call(['single', '--cwd', tmp, '--profile', 'terra', '--model', 'gpt-6.2-terra']);
+    assert.equal(r.code, 0, r.stderr); assertModel('gpt-6.2-terra');
+    assert.equal(last()[last().indexOf('-p') + 1], 'terra');
+    let tasks = JSON.parse(readFileSync(join(home, 'codex-worker-state.json'))).tasks;
+    assert.equal(tasks.at(-1).model, 'gpt-6.2-terra');
+    r = call(['single', '--cwd', tmp, '--resume']); assert.equal(r.code, 0, r.stderr); assertModel('gpt-6.2-terra', true);
+    r = call(['single', '--cwd', tmp, '--session-id', 'model-session', '--model', 'provider/future-model']);
+    assert.equal(r.code, 0, r.stderr); assertModel('provider/future-model', true);
+    r = call(['single', '--cwd', tmp, '--resume']); assert.equal(r.code, 0, r.stderr); assertModel('provider/future-model', true);
+    r = call(['single', '--cwd', tmp, '--profile', 'terra']); assert.equal(r.code, 0, r.stderr); assertModel(null);
+    r = call(['single', '--cwd', tmp, '--model=future-model']); assert.equal(r.code, 0, r.stderr); assertModel('future-model');
+    for (const args of [['single', '--model'], ['single', '--model', 'bad name'], ['single', '--model=']]) {
+      r = call(args); assert.notEqual(r.code, 0); assert.match(r.stderr, /model/i);
+    }
+    r = call(['swarm', 'run', '--swarm', 'invalid', '--cwd', tmp], JSON.stringify([{name:'x', model:null}]));
+    assert.notEqual(r.code, 0); assert.equal(existsSync(join(home, 'swarms', 'invalid')), false);
+    r = call(['swarm', 'run', '--swarm', 'model-swarm', '--cwd', tmp, '--model', 'gpt-6.1-sol'], JSON.stringify([{name:'a',profile:'terra',brief:'test'}, {name:'b',model:'gpt-6.2-luna',brief:'test'}]));
+    assert.equal(r.code, 0, r.stderr);
+    const statePath = join(home, 'swarms', 'model-swarm', 'swarm.json');
+    const state = () => JSON.parse(readFileSync(statePath));
+    assert.equal(state().workers.a.model, 'gpt-6.1-sol'); assert.equal(state().workers.b.model, 'gpt-6.2-luna');
+    const recent = readFileSync(log, 'utf8').trim().split('\n').slice(-2).map(JSON.parse);
+    assert.deepEqual(new Set(recent.map(a => a[a.indexOf('-m')+1])), new Set(['gpt-6.1-sol','gpt-6.2-luna']));
+    r = call(['swarm', 'add', '--swarm', 'model-swarm'], JSON.stringify([{name:'legacy',brief:'test'}]));
+    assert.equal(r.code, 0, r.stderr); assertModel(null);
+    r = call(['swarm', 'wake', '--swarm', 'model-swarm', '--name', 'a', '-m', 'continue']);
+    assert.equal(r.code, 0, r.stderr); assertModel('gpt-6.1-sol', true);
+    r = call(['swarm', 'wake', '--swarm', 'model-swarm', '--name', 'a', '--model', 'future-model', '--fresh', '-m', 'fresh']);
+    assert.equal(r.code, 0, r.stderr); assertModel('future-model', false); assert.match(r.stdout, /model=future-model/);
+    r = call(['swarm', 'wake', '--swarm', 'model-swarm', '--model', 'fallback-model'], JSON.stringify([{name:'a',model:'json-model',message:'again'}]));
+    assert.equal(r.code, 0, r.stderr); assertModel('json-model', true);
+    const legacyState = state(); delete legacyState.workers.legacy.model; writeFileSync(statePath, JSON.stringify(legacyState));
+    r = call(['swarm', 'wake', '--swarm', 'model-swarm', '--name', 'legacy', '-m', 'old']);
+    assert.equal(r.code, 0, r.stderr); assertModel(null, true);
+    r = call(['swarm', 'status', '--swarm', 'model-swarm']); assert.equal(r.code, 0, r.stderr); assert.match(r.stdout, /model=json-model/);
+    assert.equal(state().workers.a.model, 'json-model');
+    assert.match(readFileSync(join(home, 'swarms', 'model-swarm', 'board.md'), 'utf8'), /model=json-model/);
+    const sidecar = await import(CODEX_MAIN);
+    const view = await sidecar.getStatus({ conversationId: 'model-test' }, { codexHome: home, appDataDirs: [] });
+    assert.equal(view.displayedAgents.find(a => a.id === 'a').model, 'json-model');
+    const prefsApi = require('../plugins/codex-worker/lib/prefs.cjs');
+    prefsApi.writePrefs(home, { model: 'locked-model' });
+    r = call(['single', '--cwd', tmp, '--profile', 'terra', '--model', 'caller-model']);
+    assert.equal(r.code, 0, r.stderr); assertModel('locked-model');
+    r = call(['single', '--cwd', tmp, '--resume', '--model', 'resume-request']);
+    assert.equal(r.code, 0, r.stderr); assertModel('locked-model', true);
+    r = call(['swarm', 'add', '--swarm', 'model-swarm', '--model', 'caller-model'], JSON.stringify([{name:'locked',model:'json-model',brief:'test'}]));
+    assert.equal(r.code, 0, r.stderr); assertModel('locked-model'); assert.equal(state().workers.locked.model, 'locked-model');
+    r = call(['swarm', 'run', '--swarm', 'locked-run', '--cwd', tmp, '--model', 'caller-model'], JSON.stringify([{name:'x',brief:'test'}]));
+    assert.equal(r.code, 0, r.stderr); assertModel('locked-model');
+    r = call(['swarm', 'wake', '--swarm', 'model-swarm', '--model', 'caller-model'], JSON.stringify([{name:'a',model:'json-request',message:'test'}]));
+    assert.equal(r.code, 0, r.stderr); assertModel('locked-model', true); assert.equal(state().workers.a.model, 'locked-model');
+    prefsApi.writePrefs(home, { model: '' });
+    r = call(['single', '--cwd', tmp, '--resume']); assert.equal(r.code, 0, r.stderr); assertModel('locked-model', true);
+    r = call(['single', '--cwd', tmp, '--resume', '--model', 'restored-model']); assert.equal(r.code, 0, r.stderr); assertModel('restored-model', true);
+    r = call(['swarm', 'wake', '--swarm', 'model-swarm', '--name', 'a', '-m', 'inherit']); assert.equal(r.code, 0, r.stderr); assertModel('locked-model', true);
+    r = call(['swarm', 'wake', '--swarm', 'model-swarm', '--name', 'a', '--model', 'restored-model', '-m', 'override']); assert.equal(r.code, 0, r.stderr); assertModel('restored-model', true);
+    r = call(['swarm', 'add', '--swarm', 'model-swarm'], JSON.stringify([{name:'restored',model:'json-restored',brief:'test'}])); assert.equal(r.code, 0, r.stderr); assertModel('json-restored');
+
+    r = run('node', [DSH_DISPATCH, 'swarm', 'run', '--cwd', tmp, '--model', 'x'], { env: { DSH_HOME: join(tmp, 'dsh') }, input: '[]' });
+    assert.notEqual(r.code, 0); assert.match(r.stderr, /model/i);
+    r = run('node', [DSH_DISPATCH, 'swarm', 'run', '--cwd', tmp], { env: { DSH_HOME: join(tmp, 'dsh') }, input: JSON.stringify([{model:'x'}]) });
+    assert.notEqual(r.code, 0); assert.match(r.stderr, /model/i);
+    console.log('  [PASS] model arguments, state, board, wake, resume, and compatibility');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
 async function testCodexMissingProfileFallback() {
   console.log('\n=== Testing Codex Missing Profile Fallback ===');
   const tmp = mkdtempSync(join(tmpdir(), 'p1-profile-'));
@@ -879,6 +1034,116 @@ console.log(JSON.stringify(process.env.ENGINE === 'codex' ? {type:'item.complete
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
+async function testSwarmSidecarContract() {
+  console.log('\n=== Testing both Swarm sidecar contracts ===');
+  const tmp = mkdtempSync(join(tmpdir(), 'swarm-sidecar-'));
+  try {
+    const now = Date.now();
+    const workers = Object.fromEntries(['waiting', 'done', 'fallback', 'running'].map(name => [name, {
+      name, state: name === 'running' ? 'working' : name === 'done' ? 'done' : 'waiting',
+      pid: process.pid, startedAt: now - 5000, updatedAt: now, usage: { totalTokens: 0 }
+    }]));
+    const posts = [
+      ['coordinator', '@running: old running assignment'],
+      ['running', 'old running report'],
+      ['coordinator', '@waiting: old waiting assignment'],
+      ['waiting', 'waiting report'],
+      ['coordinator', '@done: old done assignment'],
+      ['done', 'done report'],
+      ['coordinator', '@fallback: old fallback assignment'],
+      ...Array.from({ length: 10 }, (_, i) => ['other', `filler ${i}`])
+    ];
+    const board = posts.map(([author, body], i) => `### [2026-12-07 08:00:${String(i).padStart(2, '0')}] @${author}\n${body}\n`).join('\n');
+    const codex = await import(CODEX_MAIN);
+    for (const engine of ['codex', 'dsh']) {
+      const home = join(tmp, engine), dir = join(home, 'swarms', 'ui-test');
+      mkdirSync(dir, { recursive: true });
+      const swarm = { swarmId: 'ui-test', conversationId: 'ui-test', cwd: tmp, updatedAt: now, workers: structuredClone(workers) };
+      const statePath = join(dir, 'swarm.json');
+      writeFileSync(statePath, JSON.stringify(swarm));
+      writeFileSync(join(dir, 'board.md'), board);
+      const status = () => engine === 'codex'
+        ? codex.getStatus({ conversationId: 'ui-test' }, { codexHome: home, appDataDirs: [] })
+        : getStatus({ conversationId: 'ui-test' }, { dshHome: home, appDataDirs: [], apiKey: null });
+      const active = await status();
+      assert.equal(active.boardPosts.length, 8, engine);
+      assert.equal(active.allBoardPosts.length, posts.length, engine);
+      assert.deepEqual(active.boardPosts, active.allBoardPosts.slice(0, 8), engine);
+      assert.deepEqual(active.boardPosts.map(p => p.summary), posts.slice(-8).reverse().map(p => p[1]), engine);
+      for (const post of active.allBoardPosts) {
+        for (const key of ['id', 'time', 'fullTime', 'author', 'isCoordinator', 'target', 'agentId', 'summary', 'body', 'hasMore', 'head']) assert.ok(Object.hasOwn(post, key), `${engine}: post.${key}`);
+        assert.equal(post.agentId, post.isCoordinator ? post.target : post.author, engine);
+      }
+      assert.equal(active.delegationFlow.length, 4, engine);
+      assert.equal(active.delegationFlow[0].id, 'running', engine);
+      for (const node of active.delegationFlow) {
+        for (const key of ['id', 'name', 'from', 'status', 'task']) assert.equal(typeof node[key], 'string', `${engine}: flow.${key}`);
+        assert.equal(node.from, 'coordinator', engine);
+      }
+      const running = active.displayedAgents.find(a => a.id === 'running');
+      assert.equal(running.dispatchedBy, 'coordinator');
+      assert.equal(running.currentTask, 'old running assignment');
+      assert.equal(running.lastReport, 'old running report');
+      assert.equal(running.activityText, running.currentTask);
+      assert.equal(active.delegationFlow.find(a => a.id === 'fallback').task, 'old fallback assignment');
+
+      swarm.workers.running.state = 'waiting';
+      writeFileSync(statePath, JSON.stringify(swarm));
+      const inactive = await status();
+      for (const [id, task, report] of [
+        ['waiting', 'old waiting assignment', 'waiting report'],
+        ['done', 'old done assignment', 'done report'],
+        ['fallback', 'old fallback assignment', '']
+      ]) {
+        const agent = inactive.displayedAgents.find(a => a.id === id);
+        assert.ok(agent, `${engine}: ${id}`);
+        assert.equal(agent.dispatchedBy, 'coordinator');
+        assert.equal(agent.currentTask, task);
+        assert.equal(agent.lastReport, report);
+        assert.equal(agent.activityText, report || task);
+      }
+
+      const html = readFileSync(join('plugins', `${engine}-worker`, 'sidecars', engine, 'index.html'), 'utf8');
+      assert.match(html, /prefers-reduced-motion\s*:\s*reduce/);
+      assert.match(html, /id="flow"/);
+      assert.match(html, /id="modelToggle"[^>]*aria-expanded="true"/);
+      const elements = new Map();
+      const element = id => {
+        if (!elements.has(id)) elements.set(id, { hidden: false, style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, setAttribute(k, v) { this[k] = v; }, addEventListener(k, fn) { this[k] = fn; } });
+        return elements.get(id);
+      };
+      const timers = [];
+      const timerElement = { dataset: { started: String(Date.now() - 5000) }, textContent: '' };
+      const context = { document: { getElementById: element, querySelectorAll: selector => ['.timer', '[data-started]'].includes(selector) ? [timerElement] : [], addEventListener() {}, hidden: false },
+        window: { addEventListener() {} }, location: { search: '' }, URLSearchParams, innerWidth: 800, innerHeight: 600,
+        fetch: () => new Promise(() => {}), setInterval: (fn, ms) => timers.push({ fn, ms }), setTimeout() {}, clearTimeout() {} };
+      const script = html.split('<script>')[1].split('</script>')[0];
+      runInNewContext(script, context);
+      const body = element(engine === 'codex' ? 'modelBody' : 'modelContent');
+      element('modelToggle').onclick();
+      assert.equal(body.hidden, true, `${engine}: model collapses`);
+      assert.equal(element('modelToggle')['aria-expanded'], 'false');
+      element('modelToggle').onclick();
+      assert.equal(body.hidden, false, `${engine}: model expands`);
+      assert.ok(timers.some(timer => timer.ms === 1000), `${engine}: 1s timer`);
+      timerElement.textContent = '';
+      timers.find(timer => timer.ms === 1000).fn();
+      assert.match(timerElement.textContent, /^[1-9]\d*s$/, `${engine}: timer updates from startedAt`);
+      runInNewContext(`boardPosts = ${JSON.stringify(active.boardPosts)}; allBoardPosts = ${JSON.stringify(active.allBoardPosts)};`, context);
+      element('agents').click({ target: { closest: () => ({ dataset: { agent: 'running' } }) } });
+      assert.match(element('board').innerHTML, /old running assignment/);
+      assert.match(element('board').innerHTML, /old running report/);
+      assert.doesNotMatch(element('board').innerHTML, /filler 9/);
+      element('agentFilter').onclick();
+      assert.match(element('board').innerHTML, /filler 9/);
+      assert.doesNotMatch(element('board').innerHTML, /old running assignment/);
+      element('flow').click({ target: { closest: () => ({ dataset: { agent: 'waiting' } }) } });
+      assert.match(element('board').innerHTML, /old waiting assignment/);
+      console.log(`  [PASS] ${engine}: history, flow, recent posts and sidebar interactions`);
+    }
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
 async function main() {
   // The suite uses fake workers; keep unrelated tests independent of the host Seatbelt.
   process.env.CODEX_SANDBOX_EXEC_BIN = '/usr/bin/true';
@@ -888,6 +1153,9 @@ async function main() {
   }
   console.log('[PASS] node --check passed on all 4 .mjs files');
 
+  await testSwarmSidecarContract();
+  await testCodexModelPreferences();
+  await testCodexModelSelection();
   await testCodexProQuotaAndPrefs();
   await testNestedSeatbeltAndBlockedStatus();
   await testEngine('codex-worker', CODEX_DISPATCH, 'CODEX_HOME');

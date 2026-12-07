@@ -55,7 +55,8 @@ function readSwarm(data, swarmsDir) {
   try {
     const dir = join(swarmsDir, data.swarmId);
     const boardPath = data.boardFile || join(dir, 'board.md');
-    const boardPosts = [];
+    const boardPosts = [], activity = new Map();
+    let allBoardPosts = [];
     if (existsSync(boardPath)) {
       const raw = readFileSync(boardPath, 'utf8');
       const matches = [...raw.matchAll(/^### \[([^\]\n]+)\]\s+@([^\s\n]+)[^\n]*\n?/gm)];
@@ -82,14 +83,24 @@ function readSwarm(data, swarmsDir) {
         return {
           id: `${key}|${occurrence}`,
           time: formatLocalTime(fullTime),
-          fullTime, author, isCoordinator, target, summary, body,
+          fullTime, author, isCoordinator, target, agentId: isCoordinator ? target : author, summary, body,
           hasMore: body.length > summary.length + 10,
           head: `${fullTime} · @${author}`
         };
       });
-      boardPosts.push(...posts.slice(-8).reverse());
+      for (const post of posts) {
+        if (!post.agentId) continue;
+        const item = activity.get(post.agentId) || {};
+        const summary = post.body.replace(/\*\*/g, '').replace(/`/g, '').replace(/^[ \t]*(?:[-•]|\d+\.)[ \t]+/gm, '').replace(/^\s*结果\s*[:：]\s*/, '').replace(/\s+/g, ' ').trim();
+        const brief = summary.length > 96 ? `${summary.slice(0, 95)}…` : summary;
+        if (post.isCoordinator) { item.dispatchedBy = post.author; item.currentTask = brief; }
+        else item.lastReport = brief;
+        activity.set(post.agentId, item);
+      }
+      allBoardPosts = posts.reverse();
+      boardPosts.push(...allBoardPosts.slice(0, 8));
     }
-    return { data, boardPosts };
+    return { data, boardPosts, allBoardPosts, activity };
   } catch { return null; }
 }
 
@@ -196,7 +207,7 @@ async function getStatus(query = {}, options = {}) {
   }).map(a=>({...a,id:a.sessionId || a.title,usage:{totalTokens:a.totalTokens}}));
   const singles=[...ownedTasks.map(t=>({...t,status:isRunning(t,now)?'running':(t.status==='running'?'fail':t.status)})),...raw];
   singles.sort((a,b)=>timestamp(b.updatedAt || b.finishedAt || b.startedAt)-timestamp(a.updatedAt || a.finishedAt || a.startedAt));
-  const swarmViews=candidates.map(data=>({data, workers:Object.values(data.workers||{}).map(w=>{ const t=timestamp(w.updatedAt || w.startedAt); const running=w.state==='working' && t && now-t<20*60_000 && Number.isInteger(w.pid) && isPidAlive(w.pid); return {id:w.name,title:`@${w.name}`,profile:w.profile,sandbox:w.sandbox,workspace:w.workspace,status:running?'running':(w.state==='working'?'waiting':w.state),usage:w.usage,elapsedSec:w.elapsedSec,startedAt:w.startedAt,finishedAt:w.finishedAt || w.updatedAt}; })}));
+  const swarmViews=candidates.map(data=>({data, workers:Object.values(data.workers||{}).map(w=>{ const t=timestamp(w.updatedAt || w.startedAt); const running=w.state==='working' && t && now-t<20*60_000 && Number.isInteger(w.pid) && isPidAlive(w.pid); return {id:w.name,title:`@${w.name}`,profile:w.profile,model:w.model,sandbox:w.sandbox,workspace:w.workspace,status:running?'running':(w.state==='working'?'waiting':w.state),usage:w.usage,elapsedSec:w.elapsedSec,startedAt:w.startedAt,finishedAt:w.finishedAt || w.updatedAt}; })}));
   const liveSwarm=swarmViews[0]?.workers.some(w=>w.status==='running') ? swarmViews[0] : null;
   const liveSingle=singles.filter(t=>t.status==='running');
   let selected=liveSwarm || (!liveSingle.length ? swarmViews[0] : null);
@@ -204,12 +215,21 @@ async function getStatus(query = {}, options = {}) {
   let displayedAgents, info=null;
   if (selected) { info=readSwarm(selected.data,swarmsDir); displayedAgents=[...selected.workers, ...liveSingle]; }
   else displayedAgents=liveSingle.length ? liveSingle : singles.slice(0,1);
+  const workerIds = new Set(selected?.workers.map(w => w.id) || []);
+  displayedAgents = displayedAgents.map(a => {
+    const activity = workerIds.has(a.id) ? info?.activity.get(a.id) || {} : {};
+    const currentTask = activity.currentTask || '';
+    const lastReport = activity.lastReport || '';
+    return { ...a, dispatchedBy: activity.dispatchedBy || 'coordinator', currentTask, lastReport,
+      activityText: (a.status === 'running' ? currentTask || lastReport : lastReport || currentTask) || (!workerIds.has(a.id) ? a.title || '' : '') };
+  });
+  const delegationFlow = displayedAgents.filter(a => workerIds.has(a.id)).map(a => ({ id:a.id, name:a.id, from:a.dispatchedBy, status:a.status, task:a.currentTask })).sort((a,b) => Number(b.status === 'running') - Number(a.status === 'running'));
   const runningCount=displayedAgents.filter(a=>a.status==='running').length;
-  return { quota:[['5h','5 小时剩余'],['Week','一周剩余']].filter(([bucket]) => quota[bucket] != null).map(([bucket,title]) => ({bucket,title,...formatRemainingQuota(quota[bucket],now)})), planType:scanResult.planType || '', prefs:prefsApi.readPrefs(home), profiles:prefsApi.readProfileCatalog(home), swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal}:null, displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, boardPosts:info?.boardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString() };
+  return { quota:[['5h','5 小时剩余'],['Week','一周剩余']].filter(([bucket]) => quota[bucket] != null).map(([bucket,title]) => ({bucket,title,...formatRemainingQuota(quota[bucket],now)})), planType:scanResult.planType || '', prefs:prefsApi.readPrefs(home), profiles:prefsApi.readProfileCatalog(home), models:prefsApi.readModelCatalog(home), swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal}:null, displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, delegationFlow, boardPosts:info?.boardPosts || [], allBoardPosts:info?.allBoardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString() };
 }
 function updatePrefs(body = {}, options = {}) {
   const home = options.codexHome || CODEX_HOME;
-  try { return { ok: true, prefs: prefsApi.writePrefs(home, body), profiles: prefsApi.readProfileCatalog(home) }; }
+  try { return { ok: true, prefs: prefsApi.writePrefs(home, body), profiles: prefsApi.readProfileCatalog(home), models: prefsApi.readModelCatalog(home) }; }
   catch (err) { return { error: String(err.message || err) }; }
 }
 export { getStatus, updatePrefs, transcriptEvidence, parseWorkspaces, isPidAlive };

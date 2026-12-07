@@ -175,6 +175,8 @@ function readLatestSwarm(swarmsDir, conversationId, appDataDirs) {
     }
     const boardPath = data.boardFile || join(dir, 'board.md');
     const boardPosts = [];
+    const activity = {};
+    let allBoardPosts = [];
     if (existsSync(boardPath)) {
       const raw = readFileSync(boardPath, 'utf8');
       const headers = [...raw.matchAll(/^### \[([^\]]+)\]\s+@([^\s]+)[^\n]*$/gm)];
@@ -188,27 +190,32 @@ function readLatestSwarm(swarmsDir, conversationId, appDataDirs) {
         occurrences.set(key, occurrence + 1);
         let body = raw.slice(match.index + match[0].length, headers[index + 1]?.index ?? raw.length).trim();
         let target = null;
-        if (isCoordinator) {
-          const assignment = body.match(/^@([^\s:(]+)(?:\s*\([^\n]*?\))?\s*[:：]\s*/);
-          if (assignment) {
-            target = assignment[1];
-            body = body.slice(assignment[0].length);
-          }
+        const assignment = body.match(/^@([^\s:(]+)(?:\s*\([^\n]*?\))?\s*[:：]\s*/);
+        if (assignment && (isCoordinator || assignment[1] !== author)) {
+          target = assignment[1];
+          if (isCoordinator) body = body.slice(assignment[0].length);
         }
         body = body.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim().slice(0, 1600);
         const clean = body.replace(/\*\*/g, '').replace(/`/g, '').replace(/^\s*(?:[-•]\s+|\d+\.\s+)/gm, '').replace(/^结果[：:]\s*/, '').replace(/\s+/g, ' ').trim();
         const summary = clean.length > 84 ? clean.slice(0, 83) + '…' : clean;
+        const activitySummary = clean.length > 96 ? clean.slice(0, 95) + '…' : clean;
+        if (target) {
+          const task = isCoordinator ? activitySummary : activitySummary.replace(/^@[^\s:(]+(?:\s*\([^\n]*?\))?\s*[:：]\s*/, '').slice(0, 96);
+          activity[target] = { ...activity[target], dispatchedBy: author, currentTask: task };
+        }
+        if (!isCoordinator) activity[author] = { ...activity[author], lastReport: activitySummary };
         return {
           id: `${key}:${occurrence}`,
           time: formatLocalTime(fullTime),
-          fullTime, author, isCoordinator, target, summary, body,
+          fullTime, author, isCoordinator, target: isCoordinator ? target : null, agentId: isCoordinator ? target : author, summary, body,
           hasMore: body.length > summary.length + 10,
           head: `${fullTime} · @${author}`
         };
       });
-      boardPosts.push(...posts.slice(-8).reverse());
+      allBoardPosts = posts.reverse();
+      boardPosts.push(...allBoardPosts.slice(0, 8));
     }
-    return { data, boardPosts };
+    return { data, boardPosts, allBoardPosts, activity };
   } catch {
     return null;
   }
@@ -306,6 +313,8 @@ export async function getStatus(query = {}, options = {}) {
   let swarmMeta = null;
   let boardPosts = [];
   let displayedAgents = [];
+  let delegationFlow = [];
+  let allBoardPosts = [];
   let displayState = 'idle';
 
   const useSwarm = swarmInfo && (swarmRunning || (!runningSingle && (!selectedSingle || swarmUpdated >= singleUpdated)));
@@ -313,9 +322,11 @@ export async function getStatus(query = {}, options = {}) {
   if (useSwarm) {
     swarmMeta = { id: swarmInfo.data.swarmId, title: swarmInfo.data.title, goal: swarmInfo.data.goal };
     boardPosts = swarmInfo.boardPosts;
+    allBoardPosts = swarmInfo.allBoardPosts;
     const workers = Object.values(swarmInfo.data.workers || {}).map((w) => {
       const stale = w.state === 'working' && now - timestamp(w.updatedAt || w.startedAt) > 15 * 60_000;
       const running = w.state === 'working' && !stale && Number.isInteger(w.pid) && isPidAlive(w.pid);
+      const activity = swarmInfo.activity[w.name] || {};
       return {
         id: w.name,
         title: `@${w.name}`,
@@ -329,9 +340,14 @@ export async function getStatus(query = {}, options = {}) {
         startedAt: w.startedAt,
         finishedAt: w.finishedAt,
         updatedAt: w.updatedAt,
-        model: w.model
+        model: w.model,
+        dispatchedBy: activity.dispatchedBy || 'coordinator',
+        currentTask: activity.currentTask || '',
+        lastReport: activity.lastReport || '',
+        activityText: running ? (activity.currentTask || activity.lastReport || '') : (activity.lastReport || activity.currentTask || '')
       };
     });
+    delegationFlow = workers.map(w => ({ id: w.id, name: w.title, from: w.dispatchedBy, status: w.status, task: w.currentTask })).sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'));
     const active = workers.filter((w) => w.status === 'running');
     displayState = active.length > 0 ? 'active' : (workers.length > 0 ? 'last' : 'idle');
     displayedAgents = active.length > 0 ? active : workers;
@@ -340,7 +356,9 @@ export async function getStatus(query = {}, options = {}) {
     displayState = running ? 'active' : 'last';
     displayedAgents = [{
       ...selectedSingle,
-      status: running ? 'running' : (selectedSingle.status === 'running' ? 'waiting' : selectedSingle.status)
+      status: running ? 'running' : (selectedSingle.status === 'running' ? 'waiting' : selectedSingle.status),
+      dispatchedBy: 'coordinator',
+      activityText: String(selectedSingle.title || '').slice(0, 96)
     }];
   }
 
@@ -365,6 +383,8 @@ export async function getStatus(query = {}, options = {}) {
     swarm: swarmMeta,
     displayedAgents,
     boardPosts,
+    allBoardPosts,
+    delegationFlow,
     summary: { totalTokens, ...usageSummary, totalCostCny, cacheHitRate: cacheDenominator > 0 ? Math.round(usageSummary.cacheReadTokens * 100 / cacheDenominator) : null },
     balance,
     sessions,

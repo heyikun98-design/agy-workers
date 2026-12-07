@@ -443,6 +443,7 @@ function parseSwarmSpecs(opts) {
   const specs = Array.isArray(parsed) ? parsed : [parsed];
   for (const s of specs) {
     if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('Each swarm spec must be a JSON object.');
+    if (Object.hasOwn(s, 'model')) throw new Error('DSH swarm does not support model overrides; see the dsh-worker skill.');
     const { tier, effort } = resolveWorkerSelection(DSH_HOME, { tier: s.tier || 'flash', effort: s.effort || 'high' });
     if (!VALID_TIERS.has(tier)) throw new Error(`Unsupported tier "${tier}". Expected: flash, pro.`);
     if (!VALID_EFFORTS.has(effort)) throw new Error(`Unsupported effort "${effort}". Expected: low, high, max.`);
@@ -668,6 +669,7 @@ async function handleSwarm(argv) {
 
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--model' || a.startsWith('--model=')) throw new Error('DSH has no direct --model support; see the dsh-worker skill for patch limitations.');
     if (a === '--cwd') opts.cwd = resolve(argv[++i]);
     else if (a === '--swarm') opts.swarmId = argv[++i];
     else if (a === '--conversation') opts.conversationId = argv[++i];
@@ -783,6 +785,9 @@ async function handleSwarm(argv) {
       targets = Array.isArray(parsed) ? parsed : [parsed];
     }
 
+    for (const t of targets) {
+      if (t && Object.hasOwn(t, 'model')) throw new Error('DSH swarm does not support model overrides; see the dsh-worker skill.');
+    }
     const results = new Array(targets.length);
     let cursor = 0;
 

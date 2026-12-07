@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFile
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { resolveWorkerSelection } from '../lib/prefs.cjs';
+import { isValidModelIdentifier, resolveWorkerSelection } from '../lib/prefs.cjs';
 
 const DEFAULT_CODEX_BIN = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
 const VALID_PROFILES = new Set(['default', 'luna', 'terra', 'sol']);
@@ -72,6 +72,16 @@ function ensureProfileReadable(profile) {
   return true;
 }
 
+function normalizeModel(model) {
+  if (model === undefined) return '';
+  if (!isValidModelIdentifier(model)) {
+    throw new Error('Invalid model: provide a non-empty CLI model identifier without whitespace.');
+  }
+  return model;
+}
+
+function modelLabel(model) { return model ? `, model=${model}` : ''; }
+
 function normalizeEffort(effort) {
   if (effort === undefined || effort === null || effort === '') return '';
   const val = String(effort).trim().toLowerCase();
@@ -126,6 +136,7 @@ function detectNestedSeatbelt(sandbox) {
 function runSingleCodex({
   codexBin,
   profile = 'default',
+  model = '',
   reasoningEffort = '',
   sandbox = 'workspace-write',
   cwd,
@@ -151,6 +162,7 @@ function runSingleCodex({
 
     const args = ['-a', 'never', 'exec'];
     if (useProfile) args.push('-p', profile);
+    if (model) args.push('-m', model);
     if (effort) args.push('-c', `model_reasoning_effort=${effort}`);
     args.push('-C', cwd, '--sandbox', sandbox, '--json');
     if (skipGitCheck) args.push('--skip-git-repo-check');
@@ -424,11 +436,13 @@ function readInput(inputFile) {
 // leaves an empty shell swarm directory behind.
 function parseSwarmSpecs(opts) {
   normalizeEffort(resolveWorkerSelection(CODEX_HOME, { reasoningEffort: opts.reasoningEffort }).reasoningEffort);
+  if (opts.model !== undefined) normalizeModel(opts.model);
   const parsed = JSON.parse(readInput(opts.inputFile).trim());
   const specs = Array.isArray(parsed) ? parsed : [parsed];
   for (const s of specs) {
     if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('Each swarm spec must be a JSON object.');
     normalizeEffort(resolveWorkerSelection(CODEX_HOME, { reasoningEffort: s.reasoningEffort || opts.reasoningEffort }).reasoningEffort);
+    if (Object.hasOwn(s, 'model')) normalizeModel(s.model);
   }
   return specs;
 }
@@ -476,8 +490,9 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
 
   const prepared = specs.map((s, idx) => {
     const name = String(s.name || s.id || `worker-${idx + 1}`).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-    const selection = resolveWorkerSelection(CODEX_HOME, { profile: s.profile || 'default', reasoningEffort: s.reasoningEffort || opts.reasoningEffort });
+    const selection = resolveWorkerSelection(CODEX_HOME, { profile: s.profile || 'default', model: s.model ?? opts.model, reasoningEffort: s.reasoningEffort || opts.reasoningEffort });
     const profile = selection.profile;
+    const model = normalizeModel(selection.model || undefined);
     const reasoningEffort = normalizeEffort(selection.reasoningEffort);
     const sandbox = s.sandbox || s.mode || (s.workspace === 'share' ? 'workspace-write' : 'read-only');
     const workspace = s.workspace === 'share' && baseIsGit ? 'share' : 'inherit';
@@ -491,10 +506,11 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
     }
     const taskCwd = worktreePath || (s.cwd ? resolve(s.cwd) : ctx.data.cwd);
     const brief = String(s.brief || s.prompt || '').trim();
-    postToBoard(ctx.boardFile, 'coordinator', `@${name} (${profile}, ${sandbox}, ${workspace}):\n${brief}`);
+    postToBoard(ctx.boardFile, 'coordinator', `@${name} (${profile}${modelLabel(model)}, ${sandbox}, ${workspace}):\n${brief}`);
     ctx.data.workers[name] = {
       name,
       profile,
+      model,
       sandbox,
       workspace,
       cwd: taskCwd,
@@ -511,7 +527,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       updatedAt: Date.now(),
       elapsedSec: ''
     };
-    return { name, profile, reasoningEffort, sandbox, workspace, taskCwd, brief, skipGitCheck: !isGitRepo(taskCwd), timeout: s.timeout || opts.timeout, maxChars: s.maxChars || opts.maxChars };
+    return { name, profile, model, reasoningEffort, sandbox, workspace, taskCwd, brief, skipGitCheck: !isGitRepo(taskCwd), timeout: s.timeout || opts.timeout, maxChars: s.maxChars || opts.maxChars };
   });
   for (const p of prepared) saveSwarmWorker(ctx.file, p.name, ctx.data.workers[p.name]);
 
@@ -533,6 +549,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       const res = await runSingleCodex({
         codexBin,
         profile: w.profile,
+        model: w.model,
         reasoningEffort: w.reasoningEffort,
         sandbox: w.sandbox,
         cwd: w.taskCwd,
@@ -578,7 +595,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
   for (const r of results) {
     const ok = r.exitCode === 0;
     if (!ok) anyFailed = true;
-    lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.profile}, ${r.workspace}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
+    lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.profile}${modelLabel(r.model)}, ${r.workspace}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
     if (r.stdout) lines.push(r.stdout);
     if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
     if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
@@ -630,6 +647,7 @@ function cleanupWorktreeAfterLand(ctx, w, repoRoot) {
 async function handleSwarm(argv) {
   const SWARM_USAGE = [
     'Usage: codex-dispatch.mjs swarm <init|add|run|wake|post|status|land|kill|prune> [options]',
+    '  add|run|wake: --model <model-id> (per-worker JSON model takes precedence)',
     '  land --swarm <id> --name <worker> [--apply [--kill]] [--allow-drift] [--allow-large]',
     '    --kill requires --apply; after a clean land it safely removes the worker worktree.',
     '    Cleanup failure after landing prints: LANDED; KILL_FAILED: <worktreePath> (<reason>)'
@@ -674,6 +692,8 @@ async function handleSwarm(argv) {
     else if (a === '--timeout') opts.timeout = Number(argv[++i]) || 600;
     else if (a === '--max-chars') opts.maxChars = Number(argv[++i]) || 4000;
     else if (a === '--reasoning-effort' || a === '--effort') opts.reasoningEffort = argv[++i];
+    else if (a.startsWith('--model=')) opts.model = normalizeModel(a.slice('--model='.length));
+    else if (a === '--model') { if (!argv[i + 1] || argv[i + 1].startsWith('-')) throw new Error('--model requires a model identifier.'); opts.model = argv[++i]; }
     else if (a === '--auto-kill') opts.autoKill = true;
     else if (a === '--board') opts.board = resolve(argv[++i]);
     else if (a === '--apply') opts.apply = true;
@@ -746,7 +766,7 @@ async function handleSwarm(argv) {
           wtNote = ` | wt: ${state} age=${ageLabel(Date.now() - (w.worktreeCreatedAt || w.startedAt || Date.now()))} mainDrift=${drift} ahead=${snap.commitsAhead} untracked=${snap.untrackedFiles.length}`;
         } catch (e) { wtNote = ` | wt: unknown (${e.message})`; }
       }
-      lines.push(`- @${w.name} [${w.state}] (${w.profile}, ${w.sandbox}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount ? `, wakes=${w.wakeCount}` : ''}${wtNote})`);
+      lines.push(`- @${w.name} [${w.state}] (${w.profile}${modelLabel(w.model)}, ${w.sandbox}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount ? `, wakes=${w.wakeCount}` : ''}${wtNote})`);
     }
     const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8'));
     lines.push(`\n### Board (recent)\n${boardTail}`);
@@ -772,6 +792,11 @@ async function handleSwarm(argv) {
       targets = Array.isArray(parsed) ? parsed : [parsed];
     }
 
+    if (opts.model !== undefined) normalizeModel(opts.model);
+    for (const t of targets) {
+      if (!t || typeof t !== 'object' || Array.isArray(t)) throw new Error('Each wake target must be a JSON object.');
+      if (Object.hasOwn(t, 'model')) normalizeModel(t.model);
+    }
     const results = new Array(targets.length);
     let cursor = 0;
 
@@ -785,8 +810,9 @@ async function handleSwarm(argv) {
           results[idx] = { name: t.name, exitCode: 1, elapsedSec: '0.0', stdout: '', stderrTail: `Worker @${t.name} not found or already killed.` };
           continue;
         }
-        const selection = resolveWorkerSelection(CODEX_HOME, { profile: t.profile || w.profile, reasoningEffort: t.reasoningEffort || opts.reasoningEffort });
+        const selection = resolveWorkerSelection(CODEX_HOME, { profile: t.profile || w.profile, model: t.model ?? opts.model ?? w.model, reasoningEffort: t.reasoningEffort || opts.reasoningEffort });
         const profile = selection.profile;
+        const model = normalizeModel(selection.model || undefined);
         const reasoningEffort = normalizeEffort(selection.reasoningEffort);
         const fresh = opts.fresh || t.fresh === true;
         if (fresh) w.sessionId = '';
@@ -794,13 +820,14 @@ async function handleSwarm(argv) {
         if (w.wakeCount >= 2 && !fresh) console.error(`@${w.name}: consider recording a summary or using --fresh.`);
         const prevUsage = w.usage || {};
         w.profile = profile;
+        w.model = model;
         w.state = 'working';
         w.pid = process.pid;
         w.startedAt = Date.now();
         w.updatedAt = Date.now();
         saveSwarmWorker(ctx.file, w.name, w);
 
-        postToBoard(ctx.boardFile, 'coordinator', `@${w.name}: ${t.message}`);
+        postToBoard(ctx.boardFile, 'coordinator', `@${w.name} (${profile}${modelLabel(model)}): ${t.message}`);
         const prompt = [
           `协调者唤醒了 @${w.name}（仅在需要最新跨成员契约时按需重读共享留言板 ${ctx.boardFile}）：`,
           t.message,
@@ -810,6 +837,7 @@ async function handleSwarm(argv) {
         const res = await runSingleCodex({
           codexBin,
           profile,
+          model,
           reasoningEffort,
           sandbox: w.sandbox,
           cwd: w.cwd,
@@ -840,7 +868,7 @@ async function handleSwarm(argv) {
         saveSwarmWorker(ctx.file, w.name, w);
 
         postToBoard(ctx.boardFile, w.name, boardReceipt(res.stdout || `[FAILED ${res.exitCode}] ${res.stderrTail}`, diff.diffStatSummary));
-        results[idx] = { name: w.name, profile, ...res, diffStat: w.diffStat };
+        results[idx] = { name: w.name, profile, model, ...res, diffStat: w.diffStat };
       }
     }
 
@@ -850,7 +878,7 @@ async function handleSwarm(argv) {
     for (const r of results) {
       const ok = r.exitCode === 0;
       if (!ok) anyFailed = true;
-      lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.elapsedSec}s, ${formatUsage(r.usage)})`);
+      lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.profile || 'default'}${modelLabel(r.model)}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
       if (r.stdout) lines.push(r.stdout);
       if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
       if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
@@ -987,23 +1015,26 @@ function recordSingle(task) {
 async function handleSingle(argv) {
   const o = { profile: 'default', reasoningEffort: '', sandbox: 'workspace-write', cwd: process.cwd(), timeout: 600, maxChars: 4000, input: '-' };
   for (let i=0; i<argv.length; i++) { const a=argv[i];
-    if (a === '--profile') o.profile=argv[++i]; else if (a === '--reasoning-effort' || a === '--effort') o.reasoningEffort=argv[++i]; else if (a === '--sandbox') o.sandbox=argv[++i]; else if (a === '--cwd') o.cwd=resolve(argv[++i]);
+    if (a.startsWith('--model=')) o.model=normalizeModel(a.slice('--model='.length)); else if (a === '--model') { if (!argv[i + 1] || argv[i + 1].startsWith('-')) throw new Error('--model requires a model identifier.'); o.model=argv[++i]; } else if (a === '--profile') o.profile=argv[++i]; else if (a === '--reasoning-effort' || a === '--effort') o.reasoningEffort=argv[++i]; else if (a === '--sandbox') o.sandbox=argv[++i]; else if (a === '--cwd') o.cwd=resolve(argv[++i]);
     else if (a === '--conversation') o.conversation=argv[++i]; else if (a === '--session-id') o.sessionId=argv[++i]; else if (a === '--resume') o.resume=true;
     else if (a === '--skip-git-repo-check') o.skip=true; else if (a === '--timeout') o.timeout=Number(argv[++i]); else if (a === '--max-chars') o.maxChars=Number(argv[++i]);
     else if (a === '-' || !a.startsWith('-')) o.input=a; else throw new Error(`Unknown option: ${a}`);
   }
-  Object.assign(o, resolveWorkerSelection(CODEX_HOME, { profile: o.profile, reasoningEffort: o.reasoningEffort }));
   const ag=resolveAgContext(o.conversation), prompt=readInput(o.input);
-  if (o.resume && !o.sessionId) {
+  if (o.model !== undefined) normalizeModel(o.model);
+  if (o.resume || o.sessionId) {
     let state; try { state=JSON.parse(readFileSync(STATE_FILE,'utf8')); } catch { state={}; }
     const tasks=Array.isArray(state) ? state : state.tasks || [];
-    o.sessionId=[...tasks].reverse().find(t => t.id === 'single' && t.sessionId && t.cwd && resolve(t.cwd) === resolve(o.cwd) && (ag.conversationId ? (t.conversationId === ag.conversationId || t.rootConversationId === ag.conversationId) : (!t.conversationId && !t.rootConversationId)))?.sessionId;
-    if (!o.sessionId) throw new Error('No previous single session for this conversation and cwd.');
+    const previous=[...tasks].reverse().find(t => t.id === 'single' && t.sessionId && t.cwd && resolve(t.cwd) === resolve(o.cwd) && (o.sessionId ? t.sessionId === o.sessionId : (ag.conversationId ? (t.conversationId === ag.conversationId || t.rootConversationId === ag.conversationId) : (!t.conversationId && !t.rootConversationId))));
+    if (!o.sessionId && !previous) throw new Error('No previous single session for this conversation and cwd.');
+    if (!o.sessionId) o.sessionId=previous.sessionId;
+    if (o.model === undefined && previous?.model) o.model=normalizeModel(previous.model);
   }
+  Object.assign(o, resolveWorkerSelection(CODEX_HOME, { profile: o.profile, model: o.model, reasoningEffort: o.reasoningEffort }));
   const title=prompt.match(/^Codex Worker \[(?:default|luna|terra|sol)\]:[ \t]*([^\r\n]+)/)?.[1] || prompt.trim().split(/\r?\n/)[0]?.slice(0,140) || 'task';
-  const start=Date.now(), task={ runKey: randomUUID(), id:'single', title, profile:o.profile, sandbox:o.sandbox, cwd:o.cwd, ...ag, pid:process.pid, sessionId:o.sessionId || '', usage:{}, status:'running', startedAt:start, updatedAt:start };
+  const start=Date.now(), task={ runKey: randomUUID(), id:'single', title, profile:o.profile, model:o.model || '', sandbox:o.sandbox, cwd:o.cwd, ...ag, pid:process.pid, sessionId:o.sessionId || '', usage:{}, status:'running', startedAt:start, updatedAt:start };
   const codexBin=findCodexBin(); recordSingle(task);
-  const result=await runSingleCodex({ codexBin, profile:o.profile, reasoningEffort:o.reasoningEffort, sandbox:o.sandbox, cwd:o.cwd, title, prompt, sessionId:o.sessionId, skipGitCheck:o.skip, timeoutSec:o.timeout, maxChars:o.maxChars, onProgress: p => { Object.assign(task,p,{updatedAt:Date.now()}); recordSingle(task); } });
+  const result=await runSingleCodex({ codexBin, profile:o.profile, model:o.model || '', reasoningEffort:o.reasoningEffort, sandbox:o.sandbox, cwd:o.cwd, title, prompt, sessionId:o.sessionId, skipGitCheck:o.skip, timeoutSec:o.timeout, maxChars:o.maxChars, onProgress: p => { Object.assign(task,p,{updatedAt:Date.now()}); recordSingle(task); } });
   Object.assign(task,{pid:null, sessionId:result.sessionId, usage:result.usage, status:result.blocked?'blocked':(result.exitCode===0?'ok':'fail'), blockedReason:result.blockedReason, elapsedSec:Number(result.elapsedSec), updatedAt:Date.now(), finishedAt:Date.now()}); recordSingle(task);
   if (result.stdout) console.log(result.stdout); if (result.stderrTail && result.exitCode) console.error(result.stderrTail);
   if (o.sandbox !== 'read-only' && isGitRepo(o.cwd)) { const d=getGitDiffStat(o.cwd); if (d.status || d.diffStat) console.log(`\nGit status:\n${d.status || '(clean)'}\nDiff stat:\n${d.diffStat || '(none)'}`); }

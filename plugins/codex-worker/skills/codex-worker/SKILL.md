@@ -24,6 +24,13 @@ AGY 负责澄清、边界、路由与验收；Worker 负责检索、Git 状态�
 
 用户指定档位优先；否则选足以一次通过的档位，只有极简单机械检索考虑 `low`。
 
+### 具体模型
+
+用户指定模型代或模型名时，使用账号和当前 Codex CLI 实际支持的完整模型标识，例如 `--profile terra --model gpt-6.2-terra`；swarm `add` / `run` 的 JSON 每项可写 `"model":"gpt-6.2-terra"`，也可用 `--model` 设置所有项的默认值，JSON 优先。`wake --name impl --model ...` 或 wake JSON 的 `model` 可覆盖已保存的模型；省略则继承，`--fresh` 也继承。`single --resume` 和可匹配本地记录的 `--session-id` 同样继承，可用 `--model` 覆盖。新任务省略时交由 profile / Codex 配置选择。状态和留言板记录的是显式模型，而非服务端确认的实际模型。
+
+模型直接传给 Codex `-m`，不维护模型白名单，也不猜测 `6.1` / `6.2` 等代号对应的完整模型；无法确定时询问完整标识。显式模型覆盖所选 profile 的模型配置。侧栏 Model 可选本机 `models_cache.json` 可见模型和 profile 模型；保存非 Auto 模型时优先于调用方模型及续接继承值，恢复 Auto 后重新使用调用方选择或续接继承值；若上次运行使用了锁定模型，续接仍会继承该已记录模型，除非调用方覆盖。侧栏 Profile 和 Effort 强制偏好仍按原有规则生效；“恢复 Auto”会一并重置三项。缓存列表不保证账号可用。模型是否存在或账号可用由 Codex/服务端决定。swarm 的 `-m` 保留给消息，模型一律使用 `--model`。
+
+
 ## 派工与并发
 
 默认 `single`，用于单文件、强依赖多文件或未定位问题。多文件 ≠ 多独立任务：强依赖任务先锁定接口。多工明确 `depends_on`、`owned_paths`（同路径单写者）、`interface_contract`，下游复用前序路径、行号和契约。独立只读或无需隔离写入的一次性任务可用 `swarm run --auto-kill`；持久写入、多轮续聊或交叉验证用 `init` + `add`，写作者用 `share` worktree。share 从 HEAD 检出，不含主仓未提交改动。
