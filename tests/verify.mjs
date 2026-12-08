@@ -609,21 +609,77 @@ async function testCodexModelPreferences() {
     assert.match(sidecar.updatePrefs({ model: 'bad model' }, options).error, /Invalid model/);
     assert.equal((await sidecar.getStatus({}, options)).prefs.model, 'missing-from-cache');
 
-    // Exercise rendering and reset without a desktop host or a browser dependency.
+    // Execute the real controls and POST queue with the real preferences API.
     const html = readFileSync(fileURLToPath(new URL('../plugins/codex-worker/sidecars/codex/index.html', import.meta.url)), 'utf8');
     assert.match(html, /<select id="modelSelect"/);
-    const script = html.split('<script>')[1].split('async function submitPrefs')[0];
-    const elements = Object.fromEntries(['profiles', 'efforts', 'modelSelect', 'modelStatus', 'resetPrefs'].map(id => [id, {}]));
+    assert.doesNotMatch(html, /id="profiles"|data-profile/);
+    assert.equal((html.match(/class="model-row"/g) || []).length, 2);
+    const script = html.split('<script>')[1].split('const getConversationId')[0];
+    const elements = Object.fromEntries(['efforts', 'modelSelect', 'modelStatus', 'modelSummary', 'modelBody', 'modelToggle', 'modelError', 'resetPrefs'].map(id => [id, { setAttribute() {} }]));
     const patches = [];
-    const context = { document: { getElementById: id => elements[id] }, window: {}, submitPrefs: patch => patches.push(patch) };
-    runInNewContext(script + `\nprefs = { profile:'auto', model:'missing-from-cache', reasoningEffort:'' }; models = [{slug:'model-a', displayName:'Model A'}]; renderPrefs();`, context);
-    assert.ok(elements.modelSelect.innerHTML.includes("Auto (跟随 Profile)"));
-    assert.ok(elements.modelSelect.innerHTML.includes("Model A (model-a)"));
-    assert.match(elements.modelSelect.innerHTML, /missing-from-cache/);
-    assert.equal(elements.modelSelect.value, 'missing-from-cache');
-    assert.match(elements.modelStatus.innerHTML, /missing-from-cache/);
-    elements.resetPrefs.onclick();
-    assert.deepEqual(JSON.parse(JSON.stringify(patches[0])), { profile: 'auto', model: '', reasoningEffort: '' });
+    const context = { document: { getElementById: id => elements[id] }, window: {},
+      fetch: async (url, request) => {
+        assert.equal(url, '/api/prefs');
+        assert.equal(request.method, 'POST');
+        const patch = JSON.parse(request.body);
+        patches.push(patch);
+        return { ok: true, json: async () => sidecar.updatePrefs(patch, options) };
+      } };
+    runInNewContext(script, context);
+    const render = (profile, model, reasoningEffort = '') => runInNewContext(`
+      prefs = ${JSON.stringify({ profile, model, reasoningEffort })};
+      profiles = [{id:'default', available:true}, {id:'luna', model:'model-a', available:true}, {id:'terra', available:false}, {id:'sol', model:'<model&>', available:true}];
+      models = ${JSON.stringify(catalog)}; renderPrefs();`, context);
+    const check = (value, summary, status) => {
+      assert.equal(elements.modelSelect.value, value);
+      assert.equal(elements.modelSummary.textContent, summary);
+      assert.equal(elements.modelStatus.innerHTML.split(' <button')[0], status);
+    };
+    render('auto', '');
+    check('auto', 'Auto', '自动按任务选档');
+    assert.match(elements.modelSelect.innerHTML, /<option value="auto">Auto（按任务选档）<\/option><optgroup label="Profiles">/);
+    assert.match(elements.modelSelect.innerHTML, /value="profile:default">default<\/option>/);
+    assert.match(elements.modelSelect.innerHTML, /value="profile:luna">luna · model-a/);
+    assert.match(elements.modelSelect.innerHTML, /value="profile:terra" disabled>terra（不可用）/);
+    assert.match(elements.modelSelect.innerHTML, /sol · &lt;model&amp;&gt;/);
+    assert.match(elements.modelSelect.innerHTML, /<optgroup label="Models">/);
+    assert.match(elements.modelSelect.innerHTML, /value="model:model-a">Model A \(model-a\)/);
+    assert.equal((elements.modelSelect.innerHTML.match(/value="model:model-a"/g) || []).length, 1);
+    render('luna', '');
+    check('profile:luna', 'luna · Auto', '覆盖生效：luna (model-a) · 默认');
+    render('default', '', 'high');
+    check('profile:default', 'default · high', '覆盖生效：default · high');
+    render('auto', '', 'high');
+    check('auto', 'Auto · high', '覆盖生效：Auto · high');
+    render('luna', 'missing-from-cache');
+    check('model:missing-from-cache', 'missing-from-cache · Auto', '覆盖生效：missing-from-cache · 默认');
+    assert.match(elements.modelSelect.innerHTML, /value="model:missing-from-cache">missing-from-cache/);
+    render('auto', 'model-a', 'max');
+    check('model:model-a', 'model-a · max', '覆盖生效：model-a · max');
+
+    sidecar.updatePrefs({ profile:'luna', model:'old-model', reasoningEffort:'high' }, options);
+    render('luna', 'old-model', 'high');
+    for (const [value, patch] of [
+      ['profile:sol', {profile:'sol', model:''}],
+      ['model:future/model:v8', {profile:'auto', model:'future/model:v8'}],
+      ['auto', {profile:'auto', model:''}]
+    ]) {
+      const before = patches.length;
+      await elements.modelSelect.onchange({ target: { value } });
+      assert.equal(patches.length, before + 1, 'one atomic POST per selection');
+      assert.deepEqual(patches.at(-1), patch);
+      assert.deepEqual(prefs.readPrefs(tmp), { ...patch, reasoningEffort:'high', updatedAt:prefs.readPrefs(tmp).updatedAt });
+      assert.equal(elements.modelSelect.value, value);
+    }
+    await elements.resetPrefs.onclick();
+    assert.deepEqual(patches.at(-1), { profile:'auto', model:'', reasoningEffort:'' });
+    check('auto', 'Auto', '自动按任务选档');
+
+    // Agent pills describe recorded execution, independently of current overrides.
+    elements.agents = {}; elements.flow = {};
+    runInNewContext(html.slice(html.indexOf('function renderAgents()'), html.indexOf("for (const id of ['agents', 'flow'])")) + `
+      agents = [{id:'worker', profile:'sol', model:'explicit-model', status:'done'}]; renderAgents();`, context);
+    assert.match(elements.agents.innerHTML, /class="pill sol">sol<\/span><span class="pill">explicit-model<\/span>/);
     console.log('  [PASS] catalog, validated preferences, sidecar responses, and selector rendering');
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }

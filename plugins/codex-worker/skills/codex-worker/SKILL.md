@@ -28,7 +28,7 @@ AGY 负责澄清、边界、路由与验收；Worker 负责检索、Git 状态�
 
 用户指定模型代或模型名时，使用账号和当前 Codex CLI 实际支持的完整模型标识，例如 `--profile terra --model gpt-6.2-terra`；swarm `add` / `run` 的 JSON 每项可写 `"model":"gpt-6.2-terra"`，也可用 `--model` 设置所有项的默认值，JSON 优先。`wake --name impl --model ...` 或 wake JSON 的 `model` 可覆盖已保存的模型；省略则继承，`--fresh` 也继承。`single --resume` 和可匹配本地记录的 `--session-id` 同样继承，可用 `--model` 覆盖。新任务省略时交由 profile / Codex 配置选择。状态和留言板记录的是显式模型，而非服务端确认的实际模型。
 
-模型直接传给 Codex `-m`，不维护模型白名单，也不猜测 `6.1` / `6.2` 等代号对应的完整模型；无法确定时询问完整标识。显式模型覆盖所选 profile 的模型配置。侧栏 Model 可选本机 `models_cache.json` 可见模型和 profile 模型；保存非 Auto 模型时优先于调用方模型及续接继承值，恢复 Auto 后重新使用调用方选择或续接继承值；若上次运行使用了锁定模型，续接仍会继承该已记录模型，除非调用方覆盖。侧栏 Profile 和 Effort 强制偏好仍按原有规则生效；“恢复 Auto”会一并重置三项。缓存列表不保证账号可用。模型是否存在或账号可用由 Codex/服务端决定。swarm 的 `-m` 保留给消息，模型一律使用 `--model`。
+模型直接传给 Codex `-m`，不维护模型白名单，也不猜测 `6.1` / `6.2` 等代号对应的完整模型；无法确定时询问完整标识。显式模型覆盖所选 profile 的模型配置。侧栏 MODEL 区块仅含 Model 与 Effort 两行。Model 为单一分组选择器：Auto（按任务选档）、Profiles（default / luna / terra / sol，不可用项禁用）和 Models（本机 `models_cache.json` 可见模型及去重的 profile 模型，保留当前已保存但不在目录中的模型）。切换时一次提交互斥偏好：Auto 清空 profile/model 覆盖，Profile 清空 model，Model 将 profile 重置为 auto；Effort 独立保留。历史偏好同时设置 profile 与 model 时，按 `-m` 优先级回显 model。保存非 Auto 模型时优先于调用方模型及续接继承值，恢复 Auto 后重新使用调用方选择或续接继承值；若上次运行使用了锁定模型，续接仍会继承该已记录模型，除非调用方覆盖。Profile 和 Effort 强制偏好的底层优先级不变；“恢复 Auto”会一并重置三项。缓存列表不保证账号可用。模型是否存在或账号可用由 Codex/服务端决定。swarm 的 `-m` 保留给消息，模型一律使用 `--model`。
 
 
 ## 派工与并发

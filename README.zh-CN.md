@@ -94,7 +94,7 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
 
 - Node.js **20 或更高版本**、Git，以及支持插件的 Antigravity。
 - 安装并登录 Codex CLI。可选的 `luna`、`terra` 和 `sol` profile 放在 `~/.codex/` 或 `$CODEX_HOME/`。模板中的 `model` 值是占位示例，填写前先确认当前登录账号可以使用哪些模型。缺少对应 profile 时使用 Codex 默认配置。详见 [profile 配置指南](examples/codex-profiles/README.md)。
-- Codex 派工支持 `single --profile terra --model gpt-6.2-terra`，swarm 支持 `--model` 或每个 Worker 的 JSON `model`。请使用当前 CLI 和账号支持的完整模型标识；显式模型覆盖 profile 的模型，并在 wake/resume 时继承。侧栏 Model 选择器列出缓存和 profile 中的模型；保存的模型会覆盖 single、swarm 和 wake 的调用方选择，直到恢复 Auto。重置后，wake/resume 会继承上次记录的模型，除非调用方再次指定。Profile 和 effort 偏好仍按原有优先级生效。缓存中的模型不一定对当前账号可用。详见 [Codex Worker skill](plugins/codex-worker/skills/codex-worker/SKILL.md)。
+- Codex 派工支持 `single --profile terra --model gpt-6.2-terra`，swarm 支持 `--model` 或每个 Worker 的 JSON `model`。请使用当前 CLI 和账号支持的完整模型标识；显式模型覆盖 profile 的模型，并在 wake/resume 时继承。侧栏 MODEL 区块仅含 Model 与 Effort 两行。单一 Model 选择器包含 Auto、Profiles（default / luna / terra / sol）与 Models（可见缓存模型及去重的 profile 模型），不可用 Profile 禁用。选 Profile 清除模型覆盖，选 Model 将 Profile 重置为 Auto，选 Auto 清除两者，Effort 保持独立；历史双重偏好按显式模型回显。“恢复 Auto”清空三项偏好。保存的模型会覆盖 single、swarm 和 wake 的调用方选择，直到恢复 Auto。重置后，wake/resume 会继承上次记录的模型，除非调用方再次指定。Profile 和 effort 偏好仍按原有优先级生效。缓存中的模型不一定对当前账号可用。详见 [Codex Worker skill](plugins/codex-worker/skills/codex-worker/SKILL.md)。
 - dsh headless 没有直接模型参数：single 可用自定义 `--patch`，swarm 不支持模型覆盖。详见 [dsh Worker skill](plugins/dsh-worker/skills/dsh-worker/SKILL.md)。
 - 安装 DeepSeek Harness（`dsh`）。dsh-worker 默认使用 Desktop 认证。设置 `DEEPSEEK_API_KEY` 可使用 API Key 模式（可选 `DEEPSEEK_BASE_URL`）；也可在 `~/.dsh/worker-auth.json` 中写入 `{"mode":"api","apiKey":"YOUR_API_KEY"}`。将文件的 `mode` 设为 `desktop` 可切回；环境变量密钥优先。API Key 模式会在 Sidecar 显示可用 API 余额。
 - 设置 `CODEX_BIN` 或 `DSH_BIN` 为可执行文件路径，可覆盖自动查找。
