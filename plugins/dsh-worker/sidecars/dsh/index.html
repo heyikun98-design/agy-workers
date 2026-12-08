@@ -19,8 +19,10 @@
   .top { justify-content: space-between; gap: 8px; margin-bottom: 14px; }
   .title { gap: 7px; font-weight: 600; font-size: 13.5px; min-width: 0; }
   .brand { width: 16px; height: 16px; flex: none; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--red); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--red); }
   .dot.active { background: var(--green); animation: pulse 1.5s infinite; }
+  .dot.done { background: color-mix(in srgb, var(--dim) 55%, transparent); }
+  .dot.waiting { background: #d9a83f; }
   @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .4; } }
   .pill { font-size: 10.5px; font-weight: 400; padding: 1px 5px; border-radius: 4px; color: var(--dim); background: var(--surface); white-space: nowrap; }
   .pill.pro { color: var(--pro); background: color-mix(in srgb, var(--pro) 12%, transparent); }
@@ -37,30 +39,45 @@
   .metric-value { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
   .sec { margin-top: 14px; }
   .sec-h { justify-content: space-between; gap: 8px; font-size: 10px; font-weight: 600; letter-spacing: .06em; color: var(--dim); margin-bottom: 5px; }
-  .agent { padding: 7px 4px; border-bottom: 1px solid var(--line); }
-  .agent:hover { background: var(--surface); }
-  .agent { position: relative; border-left: 2px solid transparent; cursor: pointer; overflow: hidden; }
+  .agent { position: relative; padding: 8px 6px; border-bottom: 1px solid var(--line); cursor: pointer; overflow: hidden; transition: background .15s; }
+  .agent:last-child { border-bottom-color: transparent; }
+  .agent:hover { background: var(--surface); border-radius: 6px; }
   .agent:focus-visible { outline: 1px solid var(--dim); outline-offset: 2px; }
-  .agent.selected { background: color-mix(in srgb, var(--pro) 9%, transparent); }
-  .agent.running { border-left-color: var(--pro); animation: agent-glow 2s ease-in-out infinite; }
-  .agent.running::after { content: ''; position: absolute; bottom: 0; left: 0; width: 35%; height: 1px; background: linear-gradient(90deg, transparent, var(--pro), transparent); animation: sweep 2.4s linear infinite; }
-  @keyframes agent-glow { 50% { border-left-color: color-mix(in srgb, var(--pro) 35%, transparent); } }
-  @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
-  .activity { margin: 3px 0 0 14px; color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .flow { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; color: var(--dim); font-size: 10.5px; margin: 2px 0 5px; }
+  .agent.selected { background: color-mix(in srgb, var(--pro) 9%, transparent); border-radius: 6px; }
+  .agent.running::after { content: ''; position: absolute; bottom: 0; left: 0; width: 32%; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--pro) 75%, transparent), transparent); animation: sweep 2.6s linear infinite; }
+  @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(320%); } }
+  .activity { margin: 3px 0 0 13px; color: var(--dim); font-size: 11.5px; line-height: 1.42; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .flow { position: relative; display: flex; flex-direction: column; align-items: center; margin: 8px 0 2px; color: var(--dim); font-size: 10.5px; }
   .flow[hidden] { display: none; }
-  .flow button { padding: 1px 4px; font-size: 10.5px; }
-  .flow button.running { color: var(--pro); border-bottom: 1px dashed var(--pro); animation: pulse 1.5s infinite; }
-  .flow button[aria-pressed="true"] { background: var(--surface); color: var(--fg); }
+  .root-wrap { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .root-node { display: inline-flex; align-items: center; gap: 6px; padding: 3px 11px 3px 8px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); }
+  .root-meta { font-size: 10.5px; color: var(--dim); letter-spacing: .01em; }
+  .flow-root { color: var(--fg); font-size: 11.5px; font-weight: 600; letter-spacing: -.01em; }
+  .flow-mark { width: 8px; height: 8px; border: 1.5px solid var(--dim); border-radius: 50%; flex: none; } .flow-mark.live { border-color: var(--pro); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pro) 16%, transparent); }
+  .flow-nodes-wrap { position: relative; z-index: 1; width: 100%; overflow-x: auto; scrollbar-width: none; margin-top: 26px; padding: 1px 0; } .flow-nodes-wrap::-webkit-scrollbar { display: none; }
+  .flow-nodes { display: flex; align-items: center; justify-content: center; gap: 6px; width: max-content; min-width: 100%; }
+  .flow-node { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); font-size: 11px; font-weight: 500; letter-spacing: -.01em; white-space: nowrap; transition: border-color .15s, background .15s; }
+  .flow-node:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+  .flow-node.running { border-color: color-mix(in srgb, var(--pro) 38%, transparent); background: color-mix(in srgb, var(--pro) 8%, transparent); }
+  .flow-node[aria-pressed="true"] { border-color: var(--pro); background: color-mix(in srgb, var(--pro) 14%, transparent); }
+  .flow-node .dot { width: 5.5px; height: 5.5px; }
+  #agents.agent-list { margin-top: 10px; border-top: 1px solid var(--line); }
+  svg.graph { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 0; }
+  .graph .edge { fill: none; stroke: color-mix(in srgb, var(--dim) 28%, transparent); stroke-width: 1.1; }
+  .graph .edge.selected { stroke: color-mix(in srgb, var(--pro) 58%, transparent); stroke-width: 1.25; }
+  .graph .edge.live { stroke: color-mix(in srgb, var(--pro) 58%, transparent); stroke-width: 1.2; stroke-dasharray: 3 4; animation: edge-flow 1.15s linear infinite; }
+  .graph .spark { fill: var(--pro); }
+  @keyframes edge-flow { to { stroke-dashoffset: -7; } }
   .state-badge { font: 10px/1.4 -apple-system, BlinkMacSystemFont, sans-serif; border-radius: 4px; padding: 1px 5px; color: var(--dim); background: var(--surface); }
-  .state-badge.working { color: var(--green); } .state-badge.blocked { color: var(--pro); } .state-badge.fail { color: var(--red); } .state-badge.done { color: var(--fg); }
+  .state-badge.working { color: var(--green); } .state-badge.blocked { color: var(--pro); } .state-badge.fail { color: var(--red); } .state-badge.done { color: var(--dim); }
   .filter-chip { color: var(--pro); background: color-mix(in srgb, var(--pro) 12%, transparent); white-space: nowrap; }
   .model-toggle { display: flex; align-items: center; gap: 6px; letter-spacing: normal; }
   .model-summary { color: var(--dim); font-weight: 400; }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
-  .row { gap: 7px; flex-wrap: wrap; }
-  .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 70px; }
-  .meta { font: 10.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--dim); margin: 3px 0 0 14px; display: flex; gap: 5px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .row { gap: 6px; min-width: 0; }
+  .name { font-size: 12px; font-weight: 500; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .agent .state-badge { margin-left: auto; background: none; padding: 0; font-size: 10.5px; }
+  .meta { font-size: 10.5px; line-height: 1.4; color: var(--dim); opacity: .82; margin: 3px 0 0 13px; display: flex; gap: 5px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
   .meta-status { margin-left: auto; }
   .sep { opacity: .5; }
   .board-controls { gap: 6px; font-weight: 400; letter-spacing: normal; }
@@ -262,8 +279,12 @@ function updateTimers() {
   });
 }
 function renderAgents() {
-  $('flow').hidden = !currentFlow.length;
-  $('flow').innerHTML = currentFlow.map((a, i) => `${i ? '<span>·</span>' : ''}<span>${esc(a.from === 'coordinator' ? 'Coordinator' : '@' + a.from)} ⇢</span><button data-agent="${esc(a.id)}" class="${a.status === 'running' ? 'running' : ''}" aria-pressed="${selectedAgent === a.id}" title="${esc(a.task || '')}">${esc(a.name || '@' + a.id)}</button>`).join('');
+  // Centered Coordinator -> smooth bezier fan -> horizontal single-line node pills, with clean full-width summaries below.
+  const live = currentAgents.filter(a => a.status === 'running').length;
+  const dotOf = (a) => a.status === 'running' ? 'active' : ['fail', 'failed', 'error', 'blocked'].includes(a.status) ? 'fail' : ['ok', 'done', 'completed', 'success'].includes(a.status) ? 'done' : 'waiting';
+  $('flow').hidden = !currentAgents.length;
+  $('flow').innerHTML = currentAgents.length ? `<div class="root-wrap"><div class="root-node" title="${currentAgents.length} worker${currentAgents.length > 1 ? 's' : ''}${live ? ` · ${live} running` : ''}"><span class="flow-mark ${live ? 'live' : ''}"></span><span class="flow-root">Coordinator</span></div>${coordinator?.name ? `<div class="root-meta">${esc(coordinator.name)}${coordinator.effort ? ` · ${esc(coordinator.effort)}` : ''}</div>` : ''}</div><div class="flow-nodes-wrap"><div class="flow-nodes">${currentAgents.map(a => `<button class="flow-node ${a.status === 'running' ? 'running' : ''}" data-agent="${esc(a.id)}" aria-pressed="${selectedAgent === a.id}" title="${esc(a.activityText || a.title || a.id)}"><span class="dot ${dotOf(a)}"></span><span>${esc(String(a.title || a.id).replace(/^@/, ''))}</span></button>`).join('')}</div></div>` : '';
+  $('agents').className = currentAgents.length ? 'agent-list' : '';
   $('agents').innerHTML = currentAgents.length ? currentAgents.map((a) => {
     const running = a.status === 'running', state = statusLabel(a.status), u = a.usage;
     const tokDetail = u ? `in ${fmtTok(u.inputTokens)} · cache ${fmtTok(u.cacheReadTokens)} · out ${fmtTok(u.outputTokens)}` : '等待统计';
@@ -271,15 +292,40 @@ function renderAgents() {
     const inputTokens = Number(u?.inputTokens) || 0, cacheReadTokens = Number(u?.cacheReadTokens) || 0;
     const cacheHitRate = inputTokens + cacheReadTokens > 0 ? Math.round(cacheReadTokens * 100 / (inputTokens + cacheReadTokens)) : null;
     const activity = a.activityText || '';
-    const direction = running && a.currentTask ? '⇢' : a.lastReport ? '↳' : '⇢';
+    const via = currentFlow.find(f => f.id === a.id)?.from;
     return `<div class="agent ${running ? 'running' : ''} ${selectedAgent === a.id ? 'selected' : ''}" role="button" tabindex="0" data-agent="${esc(a.id)}" aria-pressed="${selectedAgent === a.id}">
-      <div class="row"><span class="dot ${running ? 'active' : 'done'}"></span><span class="name" title="${esc(a.title || a.id)}">${esc(a.title || a.id)}</span><span class="state-badge ${state}">${state}</span><span class="pill ${a.tier === 'pro' ? 'pro' : ''}">${esc(a.tier || 'flash')}/${esc(a.effort || 'high')}</span>${a.workspace ? `<span class="pill">${esc(a.workspace)}</span>` : ''}</div>
-      ${activity ? `<div class="activity" title="${esc(activity)}">${direction} ${esc(activity)}</div>` : ''}
+      <div class="row"><span class="dot ${dotOf(a)}"></span><span class="name" title="${esc(a.title || a.id)}">${esc(String(a.title || a.id).replace(/^@/, ''))}</span><span class="pill ${a.tier === 'pro' ? 'pro' : ''}">${esc(a.tier || 'flash')}/${esc(a.effort || 'high')}</span>${a.workspace ? `<span class="pill">${esc(a.workspace)}</span>` : ''}${via && via !== 'coordinator' ? `<span class="pill">via @${esc(via)}</span>` : ''}<span class="state-badge ${state}">${state}</span></div>
+      ${activity ? `<div class="activity" title="${esc(activity)}">${esc(activity)}</div>` : ''}
       <div class="meta"><span title="${esc(tokDetail)}">${fmtTok(total)} tok</span>${cacheReadTokens > 0 ? `<span class="sep">·</span><span>${cacheHitRate}% cache</span>` : ''}${a.costCny > 0 ? `<span class="sep">·</span><span>${fmtCost(a.costCny)}</span>` : ''}${running && a.startedAt ? `<span class="sep">·</span><span data-started="${esc(a.startedAt)}"></span>` : a.elapsedSec != null && a.elapsedSec !== '' ? `<span class="sep">·</span><span>${fmtDuration(a.elapsedSec)}</span>` : ''}<span class="meta-status">${running ? '' : esc(ago(a.finishedAt || a.startedAt))}</span></div>
     </div>`;
   }).join('') : '<div class="empty">暂无运行记录。</div>';
   updateTimers();
+  queueGraph();
 }
+var coordinator = null;
+// Graph edges: smooth S-curves from Coordinator to each horizontal node pill; geometry-keyed so animations never reset on polls.
+function queueGraph() { (globalThis.requestAnimationFrame || (f => f()))(drawGraph); }
+function drawGraph() {
+  const flowEl = $('flow');
+  if (!flowEl?.getBoundingClientRect || typeof document.createElementNS !== 'function') return;
+  const root = flowEl.querySelector?.('.root-wrap'), wrap = flowEl.querySelector?.('.flow-nodes-wrap');
+  if (wrap && !wrap.dataset.scrollBound) { wrap.dataset.scrollBound = '1'; wrap.addEventListener('scroll', queueGraph, { passive: true }); }
+  let svg = flowEl.querySelector?.('svg.graph');
+  if (!svg) { svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('class', 'graph'); svg.setAttribute('aria-hidden', 'true'); flowEl.prepend(svg); }
+  const nodes = root && !flowEl.hidden ? [...flowEl.querySelectorAll('.flow-node')] : [];
+  const base = flowEl.getBoundingClientRect(), r = root?.getBoundingClientRect();
+  const x0 = r ? Math.round(r.left + r.width / 2 - base.left) : 0, y0 = r ? Math.round(r.bottom - base.top + 3) : 0;
+  const edges = nodes.map(n => { const c = n.getBoundingClientRect(); return { x: Math.round(c.left + c.width / 2 - base.left), y: Math.round(c.top - base.top - 1), live: n.classList.contains('running'), sel: n.getAttribute('aria-pressed') === 'true' }; });
+  const sig = JSON.stringify([x0, y0, Math.round(base.width), edges]);
+  if (svg.dataset.sig === sig) return;
+  svg.dataset.sig = sig;
+  const still = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  svg.innerHTML = edges.map((e, i) => {
+    const dy = Math.round((e.y - y0) * 0.58), d = `M${x0} ${y0} C${x0} ${y0 + dy} ${e.x} ${e.y - dy} ${e.x} ${e.y}`;
+    return `<path class="edge${e.live ? ' live' : e.sel ? ' selected' : ''}" d="${d}"/>${e.live && !still ? `<circle class="spark" r="2"><animateMotion dur="1.8s" begin="${(i * 0.35).toFixed(2)}s" repeatCount="indefinite" path="${d}"/></circle>` : ''}`;
+  }).join('');
+}
+if (typeof addEventListener === 'function') addEventListener('resize', queueGraph);
 for (const container of [$('agents'), $('flow')]) {
   container.addEventListener('click', e => { const el = e.target.closest('[data-agent]'); if (el?.dataset.agent) selectAgent(el.dataset.agent); });
   container.addEventListener('keydown', e => { if (container === $('agents') && (e.key === 'Enter' || e.key === ' ')) { const el = e.target.closest('[data-agent]'); if (el?.dataset.agent) { e.preventDefault(); selectAgent(el.dataset.agent); } } });
@@ -356,6 +402,7 @@ async function load() {
 
     currentAgents = d.displayedAgents || [];
     currentFlow = d.delegationFlow || [];
+    coordinator = d.coordinator || null;
     renderAgents();
     boardPosts = d.boardPosts || [];
     allBoardPosts = d.allBoardPosts || boardPosts;

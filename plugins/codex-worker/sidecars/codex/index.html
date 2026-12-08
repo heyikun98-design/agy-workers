@@ -14,8 +14,10 @@
   .top { justify-content: space-between; gap: 8px; margin-bottom: 13px; }
   .title { gap: 7px; font-weight: 600; font-size: 13.5px; }
   .brand { width: 16px; height: 16px; flex: none; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--red); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--red); }
   .dot.active { background: var(--green); animation: pulse 1.5s infinite; }
+  .dot.done { background: color-mix(in srgb, var(--dim) 55%, transparent); }
+  .dot.waiting { background: var(--warn); }
   @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .4; } }
   button { font: inherit; color: var(--dim); cursor: pointer; background: transparent; border: 0; padding: 2px 4px; }
   button:hover, button[aria-pressed="true"] { color: var(--fg); }
@@ -31,21 +33,43 @@
   .bar-fg.warn { background: var(--warn); } .bar-fg.low { background: var(--red); }
   .swarm { border-left: 2px solid color-mix(in srgb, var(--dim) 45%, transparent); padding-left: 9px; margin-top: 15px; }
   .swarm-title { font-weight: 600; } .swarm-goal { color: var(--dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .agent { position: relative; padding: 8px 5px; border-left: 2px solid transparent; border-bottom: 1px solid var(--line); cursor: pointer; overflow: hidden; } .agent:hover, .agent.selected { background: var(--surface); }
-  .agent.running { border-left-color: var(--green); animation: breathe 2s ease-in-out infinite; }
-  .agent.running::after { content: ''; position: absolute; bottom: 0; left: 0; width: 35%; height: 1px; background: linear-gradient(90deg, transparent, var(--green), transparent); animation: sweep 3s linear infinite; }
-  @keyframes breathe { 50% { border-left-color: color-mix(in srgb, var(--green) 35%, transparent); } }
-  @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
-  .activity { margin: 3px 0 0 14px; color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .flow { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; margin: 7px 0 3px; color: var(--dim); font-size: 10.5px; }
-  .flow-node, .filter-chip { border-radius: 5px; background: var(--surface); font-size: 10.5px; } .flow-node.running { color: var(--green); outline: 1px dashed var(--green); animation: pulse 2s infinite; }
+  .agent { position: relative; padding: 8px 6px; border-bottom: 1px solid var(--line); cursor: pointer; overflow: hidden; transition: background .15s; }
+  .agent:last-child { border-bottom-color: transparent; }
+  .agent:hover { background: var(--surface); border-radius: 6px; }
+  .agent.selected { background: color-mix(in srgb, var(--green) 8%, transparent); border-radius: 6px; }
+  .agent.running::after { content: ''; position: absolute; bottom: 0; left: 0; width: 32%; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--green) 75%, transparent), transparent); animation: sweep 2.8s linear infinite; }
+  @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(320%); } }
+  .activity { margin: 3px 0 0 13px; color: var(--dim); font-size: 11.5px; line-height: 1.42; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .flow { position: relative; display: flex; flex-direction: column; align-items: center; margin: 10px 0 2px; color: var(--dim); font-size: 10.5px; } .flow[hidden] { display: none; }
+  .root-wrap { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .root-node { display: inline-flex; align-items: center; gap: 6px; padding: 3px 11px 3px 8px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); }
+  .root-meta { font-size: 10.5px; color: var(--dim); letter-spacing: .01em; }
+  .flow-root { color: var(--fg); font-size: 11.5px; font-weight: 600; letter-spacing: -.01em; }
+  .flow-mark { width: 8px; height: 8px; border: 1.5px solid var(--dim); border-radius: 50%; flex: none; } .flow-mark.live { border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 16%, transparent); }
+  .flow-nodes-wrap { position: relative; z-index: 1; width: 100%; overflow-x: auto; scrollbar-width: none; margin-top: 26px; padding: 1px 0; } .flow-nodes-wrap::-webkit-scrollbar { display: none; }
+  .flow-nodes { display: flex; align-items: center; justify-content: center; gap: 6px; width: max-content; min-width: 100%; }
+  .flow-node { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); font-size: 11px; font-weight: 500; letter-spacing: -.01em; white-space: nowrap; transition: border-color .15s, background .15s; }
+  .flow-node:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+  .flow-node.running { border-color: color-mix(in srgb, var(--green) 36%, transparent); background: color-mix(in srgb, var(--green) 7%, transparent); }
+  .flow-node[aria-pressed="true"] { border-color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
+  .flow-node .dot { width: 5.5px; height: 5.5px; }
+  .filter-chip { border-radius: 5px; background: var(--surface); font-size: 10.5px; }
+  #agents.agent-list { margin-top: 10px; border-top: 1px solid var(--line); }
+  svg.graph { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 0; }
+  .graph .edge { fill: none; stroke: color-mix(in srgb, var(--dim) 28%, transparent); stroke-width: 1.1; }
+  .graph .edge.selected { stroke: color-mix(in srgb, var(--green) 55%, transparent); stroke-width: 1.25; }
+  .graph .edge.live { stroke: color-mix(in srgb, var(--green) 55%, transparent); stroke-width: 1.2; stroke-dasharray: 3 4; animation: edge-flow 1.15s linear infinite; }
+  .graph .spark { fill: var(--green); }
+  @keyframes edge-flow { to { stroke-dashoffset: -7; } }
   .status-working { color: var(--green); } .status-waiting { color: var(--warn); } .status-blocked, .status-fail { color: var(--red); } .status-done { color: var(--dim); }
   .model-heading { display: flex; align-items: center; gap: 6px; min-width: 0; } .model-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; letter-spacing: 0; }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
-  .row { gap: 7px; min-width: 0; } .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 50px; }
-  .pill { font-size: 10.5px; padding: 1px 5px; border-radius: 3px; color: var(--dim); background: var(--surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 38%; }
+  .row { gap: 6px; min-width: 0; } .name { font-size: 12px; font-weight: 500; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill { font-size: 10px; padding: 1px 5px; border-radius: 4px; color: var(--dim); background: var(--surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34%; }
   .pill.sol { color: var(--sol); background: color-mix(in srgb, var(--sol) 12%, transparent); }
-  .meta { margin: 3px 0 0 14px; display: flex; gap: 5px; flex-wrap: wrap; color: var(--dim); font: 10.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; } .meta-sep { opacity: .45; } .meta-status { margin-left: auto; }
+  .agent .state-badge { margin-left: auto; background: none; padding: 0; font-size: 10.5px; }
+  .agent .state-badge.status-working { color: var(--green); } .agent .state-badge.status-waiting { color: var(--warn); } .agent .state-badge.status-blocked, .agent .state-badge.status-fail { color: var(--red); } .agent .state-badge.status-done { color: var(--dim); }
+  .meta { margin: 3px 0 0 13px; display: flex; gap: 5px; flex-wrap: wrap; color: var(--dim); opacity: .82; font-size: 10.5px; line-height: 1.4; font-variant-numeric: tabular-nums; } .meta-sep { opacity: .45; } .meta-status { margin-left: auto; }
   .board-controls { gap: 6px; font-weight: 400; letter-spacing: 0; } .segments { display: flex; padding: 2px; border-radius: 5px; background: var(--surface); } .segments button { padding: 2px 6px; font-size: 10.5px; border-radius: 3px; } .segments button[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent); }
   .model-row { display: flex; align-items: center; gap: 7px; margin-top: 7px; } .model-label { width: 38px; flex: none; color: var(--dim); font-size: 10.5px; }
   .model-select { min-width: 0; max-width: 100%; flex: 1; padding: 3px 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--background, #202124); color: var(--fg); font: inherit; font-size: 10.5px; }
@@ -212,8 +236,12 @@ function selectAgent(id) {
   renderAgents(); renderBoard();
 }
 function renderAgents() {
-  $('flow').hidden = !flow.length;
-  $('flow').innerHTML = flow.length ? `Coordinator ⇢ ${flow.map((node, i) => `${i ? '<span>·</span>' : ''}<button class="flow-node ${node.status === 'running' ? 'running' : ''}" data-agent="${esc(node.id)}" aria-pressed="${selectedAgent === node.id}" title="${esc(node.task || '')}">@${esc(node.name)}</button>`).join(' ')}` : '';
+  // Centered Coordinator -> smooth bezier fan -> horizontal single-line node pills, with clean full-width summaries below.
+  const live = agents.filter(a => a.status === 'running').length;
+  const dotOf = (a) => a.status === 'running' ? 'active' : ['fail', 'failed', 'error', 'blocked'].includes(a.status) ? 'fail' : ['done', 'ok', 'completed', 'success'].includes(a.status) ? 'done' : 'waiting';
+  $('flow').hidden = !agents.length;
+  $('flow').innerHTML = agents.length ? `<div class="root-wrap"><div class="root-node" title="${agents.length} worker${agents.length > 1 ? 's' : ''}${live ? ` · ${live} running` : ''}"><span class="flow-mark ${live ? 'live' : ''}"></span><span class="flow-root">Coordinator</span></div>${coordinator?.name ? `<div class="root-meta">${esc(coordinator.name)}${coordinator.effort ? ` · ${esc(coordinator.effort)}` : ''}</div>` : ''}</div><div class="flow-nodes-wrap"><div class="flow-nodes">${agents.map(a => `<button class="flow-node ${a.status === 'running' ? 'running' : ''}" data-agent="${esc(a.id)}" aria-pressed="${selectedAgent === a.id}" title="${esc(a.activityText || a.title || a.id)}"><span class="dot ${dotOf(a)}"></span><span>${esc(String(a.title || a.id).replace(/^@/, ''))}</span></button>`).join('')}</div></div>` : '';
+  $('agents').className = agents.length ? 'agent-list' : '';
   $('agents').innerHTML = agents.length ? agents.map(a => {
     const running = a.status === 'running';
     const status = running ? 'working' : a.status === 'waiting' ? 'waiting' : a.status === 'blocked' ? 'blocked' : ['fail', 'failed', 'error'].includes(a.status) ? 'fail' : ['done', 'ok', 'completed', 'success'].includes(a.status) ? 'done' : (a.status || 'waiting');
@@ -221,10 +249,34 @@ function renderAgents() {
     const started = typeof a.startedAt === 'number' ? a.startedAt : Date.parse(a.startedAt || '');
     const elapsed = running && Number.isFinite(started) && started > 0 ? `<span class="timer" data-started="${started}">${duration((Date.now() - started) / 1000)}</span>` : (a.elapsedSec != null ? `<span>${esc(duration(a.elapsedSec))}</span>` : '');
     const metrics = [a.context != null ? `<span>${esc(a.context)}% ctx</span>` : '', a.usage?.totalTokens != null ? `<span>${esc(fmtTok(a.usage.totalTokens))} tok</span>` : '', elapsed].filter(Boolean);
-    const isTask = running ? !!a.currentTask : !a.lastReport && !!a.currentTask;
-    return `<div class="agent ${running ? 'running' : ''} ${selectedAgent === a.id ? 'selected' : ''}" role="button" tabindex="0" aria-pressed="${selectedAgent === a.id}" data-agent="${esc(a.id)}"><div class="row"><span class="dot ${running ? 'active' : 'done'}"></span><span class="name" title="${esc(a.title)}">${esc(a.title || a.id)}</span><span class="pill ${a.profile === 'sol' ? 'sol' : ''}">${esc(a.profile || 'codex')}</span>${a.model ? `<span class="pill">${esc(a.model)}</span>` : ''}${a.workspace ? `<span class="pill" title="${esc(a.workspace)}">${esc(a.workspace)}</span>` : ''}<span class="state-badge status-${statusClass}">${esc(status)}</span></div>${a.activityText ? `<div class="activity" title="${esc(a.activityText)}">${isTask ? '⇢' : '↳'} ${esc(a.activityText)}</div>` : ''}<div class="meta">${metrics.join('<span class="meta-sep">·</span>')}${!running && (a.finishedAt || a.startedAt) ? `<span class="meta-status">${esc(ago(typeof (a.finishedAt || a.startedAt) === 'number' ? (a.finishedAt || a.startedAt) : Date.parse(a.finishedAt || a.startedAt)))}</span>` : ''}</div></div>`;
+    return `<div class="agent ${running ? 'running' : ''} ${selectedAgent === a.id ? 'selected' : ''}" role="button" tabindex="0" aria-pressed="${selectedAgent === a.id}" data-agent="${esc(a.id)}"><div class="row"><span class="dot ${dotOf(a)}"></span><span class="name" title="${esc(a.title)}">${esc(String(a.title || a.id).replace(/^@/, ''))}</span><span class="pill ${a.profile === 'sol' ? 'sol' : ''}">${esc(a.profile || 'codex')}</span>${a.model ? `<span class="pill">${esc(a.model)}</span>` : ''}${a.workspace ? `<span class="pill" title="${esc(a.workspace)}">${esc(a.workspace)}</span>` : ''}<span class="state-badge status-${statusClass}">${esc(status)}</span></div>${a.activityText ? `<div class="activity" title="${esc(a.activityText)}">${esc(a.activityText)}</div>` : ''}<div class="meta">${metrics.join('<span class="meta-sep">·</span>')}${!running && (a.finishedAt || a.startedAt) ? `<span class="meta-status">${esc(ago(typeof (a.finishedAt || a.startedAt) === 'number' ? (a.finishedAt || a.startedAt) : Date.parse(a.finishedAt || a.startedAt)))}</span>` : ''}</div></div>`;
   }).join('') : '<div class="empty">当前会话暂无运行记录。</div>';
+  queueGraph();
 }
+var coordinator = null;
+// Graph edges: smooth S-curves from Coordinator to each horizontal node pill; geometry-keyed so animations never reset on polls.
+function queueGraph() { (globalThis.requestAnimationFrame || (f => f()))(drawGraph); }
+function drawGraph() {
+  const flowEl = $('flow');
+  if (!flowEl?.getBoundingClientRect || typeof document.createElementNS !== 'function') return;
+  const root = flowEl.querySelector?.('.root-wrap'), wrap = flowEl.querySelector?.('.flow-nodes-wrap');
+  if (wrap && !wrap.dataset.scrollBound) { wrap.dataset.scrollBound = '1'; wrap.addEventListener('scroll', queueGraph, { passive: true }); }
+  let svg = flowEl.querySelector?.('svg.graph');
+  if (!svg) { svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('class', 'graph'); svg.setAttribute('aria-hidden', 'true'); flowEl.prepend(svg); }
+  const nodes = root && !flowEl.hidden ? [...flowEl.querySelectorAll('.flow-node')] : [];
+  const base = flowEl.getBoundingClientRect(), r = root?.getBoundingClientRect();
+  const x0 = r ? Math.round(r.left + r.width / 2 - base.left) : 0, y0 = r ? Math.round(r.bottom - base.top + 3) : 0;
+  const edges = nodes.map(n => { const c = n.getBoundingClientRect(); return { x: Math.round(c.left + c.width / 2 - base.left), y: Math.round(c.top - base.top - 1), live: n.classList.contains('running'), sel: n.getAttribute('aria-pressed') === 'true' }; });
+  const sig = JSON.stringify([x0, y0, Math.round(base.width), edges]);
+  if (svg.dataset.sig === sig) return;
+  svg.dataset.sig = sig;
+  const still = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  svg.innerHTML = edges.map((e, i) => {
+    const dy = Math.round((e.y - y0) * 0.58), d = `M${x0} ${y0} C${x0} ${y0 + dy} ${e.x} ${e.y - dy} ${e.x} ${e.y}`;
+    return `<path class="edge${e.live ? ' live' : e.sel ? ' selected' : ''}" d="${d}"/>${e.live && !still ? `<circle class="spark" r="2"><animateMotion dur="1.8s" begin="${(i * 0.35).toFixed(2)}s" repeatCount="indefinite" path="${d}"/></circle>` : ''}`;
+  }).join('');
+}
+if (typeof addEventListener === 'function') addEventListener('resize', queueGraph);
 for (const id of ['agents', 'flow']) {
   $(id).addEventListener('click', e => { const node = e.target.closest('[data-agent]'); if (node) selectAgent(node.dataset.agent); });
   if (id === 'agents') $(id).addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { const node = e.target.closest('[data-agent]'); if (node) { e.preventDefault(); selectAgent(node.dataset.agent); } } });
@@ -251,7 +303,7 @@ async function load() {
     if ((d.swarm?.id || null) !== lastSwarmId) { expanded.clear(); selectedAgent = null; lastSwarmId = d.swarm?.id || null; }
     $('swarmBanner').hidden = !d.swarm;
     if (d.swarm) { $('swarmTitle').textContent = d.swarm.title || 'Codex Swarm'; $('swarmGoal').textContent = d.swarm.goal || ''; }
-    agents = d.displayedAgents || []; flow = d.delegationFlow || [];
+    agents = d.displayedAgents || []; flow = d.delegationFlow || []; coordinator = d.coordinator || null;
     if (selectedAgent && !agents.some(a => a.id === selectedAgent)) selectedAgent = null;
     renderAgents();
     boardPosts = d.boardPosts || [];

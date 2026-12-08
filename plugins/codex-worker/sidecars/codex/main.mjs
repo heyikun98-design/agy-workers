@@ -113,7 +113,8 @@ function appDataDefaults() {
 }
 function transcriptEvidence(conversationId, dirs = appDataDefaults()) {
   const ownedSwarmIds = new Set(), rawWorkerTitles = new Set();
-  if (!/^[\w-]+$/.test(conversationId)) return { ownedSwarmIds, rawWorkerTitles };
+  let coordinatorModel = '';
+  if (!/^[\w-]+$/.test(conversationId)) return { ownedSwarmIds, rawWorkerTitles, coordinatorModel };
   for (const dir of dirs) {
     const file=join(dir,'brain',conversationId,'.system_generated','logs','transcript.jsonl');
     try {
@@ -159,13 +160,14 @@ function transcriptEvidence(conversationId, dirs = appDataDefaults()) {
             }
           }
         }
-        entry={key, ids, titles}; transcriptCache.set(file,entry);
+        entry={key, ids, titles, model: [...raw.matchAll(/"model":"([\w.-]+)"/g)].at(-1)?.[1] || ''}; transcriptCache.set(file,entry);
       }
       for (const id of entry.ids) ownedSwarmIds.add(id);
       for (const title of entry.titles) rawWorkerTitles.add(title);
+      if (entry.model) coordinatorModel = entry.model;
     } catch {}
   }
-  return { ownedSwarmIds, rawWorkerTitles };
+  return { ownedSwarmIds, rawWorkerTitles, coordinatorModel };
 }
 function readJson(file, fallback) { try { return JSON.parse(readFileSync(file,'utf8')); } catch { return fallback; } }
 function timestamp(value) { if (typeof value === 'number') return value; return Date.parse(value || '') || 0; }
@@ -178,6 +180,14 @@ function inWorkspaces(cwd, workspaces) {
   if (!cwd) return false;
   const target = resolve(cwd);
   return workspaces.some(ws => target === ws || target.startsWith(`${ws}${sep}`));
+}
+// Antigravity records the coordinator model per step, e.g. claude-opus-5-5-medium -> Claude Opus 5.5 · Medium.
+function coordinatorInfo(id) {
+  if (!id) return null;
+  const parts = String(id).split('-').filter(Boolean);
+  const effort = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(parts.at(-1)) ? parts.pop() : '';
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  return { id, name: parts.map(p => /^\d+$/.test(p) ? p : cap(p)).join(' ').replace(/(\d) (?=\d)/g, '$1.'), effort: effort ? cap(effort) : '' };
 }
 async function getStatus(query = {}, options = {}) {
   const home=options.codexHome || CODEX_HOME, swarmsDir=join(home,'swarms');
@@ -225,7 +235,7 @@ async function getStatus(query = {}, options = {}) {
   });
   const delegationFlow = displayedAgents.filter(a => workerIds.has(a.id)).map(a => ({ id:a.id, name:a.id, from:a.dispatchedBy, status:a.status, task:a.currentTask })).sort((a,b) => Number(b.status === 'running') - Number(a.status === 'running'));
   const runningCount=displayedAgents.filter(a=>a.status==='running').length;
-  return { quota:[['5h','5 小时剩余'],['Week','一周剩余']].filter(([bucket]) => quota[bucket] != null).map(([bucket,title]) => ({bucket,title,...formatRemainingQuota(quota[bucket],now)})), planType:scanResult.planType || '', prefs:prefsApi.readPrefs(home), profiles:prefsApi.readProfileCatalog(home), models:prefsApi.readModelCatalog(home), swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal}:null, displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, delegationFlow, boardPosts:info?.boardPosts || [], allBoardPosts:info?.allBoardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString() };
+  return { quota:[['5h','5 小时剩余'],['Week','一周剩余']].filter(([bucket]) => quota[bucket] != null).map(([bucket,title]) => ({bucket,title,...formatRemainingQuota(quota[bucket],now)})), planType:scanResult.planType || '', prefs:prefsApi.readPrefs(home), profiles:prefsApi.readProfileCatalog(home), models:prefsApi.readModelCatalog(home), swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal}:null, coordinator:coordinatorInfo(evidence.coordinatorModel), displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, delegationFlow, boardPosts:info?.boardPosts || [], allBoardPosts:info?.allBoardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString() };
 }
 function updatePrefs(body = {}, options = {}) {
   const home = options.codexHome || CODEX_HOME;

@@ -144,12 +144,29 @@ function ownedSwarms(conversationId, appDataDirs) {
             for (const m of commandLine.matchAll(/--swarm(?:=|\s+)["']?([a-zA-Z0-9_-]+)/g)) found.add(m[1]);
           }
         }
-        cached = { key, found }; transcriptCache.set(file, cached);
+        cached = { key, found, model: [...raw.matchAll(/"model":"([\w.-]+)"/g)].at(-1)?.[1] || '' }; transcriptCache.set(file, cached);
       }
       for (const id of cached.found) ids.add(id);
     } catch {}
   }
   return ids;
+}
+// Antigravity records the coordinator model per step, e.g. claude-opus-5-5-medium -> Claude Opus 5.5 · Medium.
+function coordinatorInfo(id) {
+  if (!id) return null;
+  const parts = String(id).split('-').filter(Boolean);
+  const effort = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(parts.at(-1)) ? parts.pop() : '';
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  return { id, name: parts.map(p => /^\d+$/.test(p) ? p : cap(p)).join(' ').replace(/(\d) (?=\d)/g, '$1.'), effort: effort ? cap(effort) : '' };
+}
+function coordinatorFor(conversationId, appDataDirs) {
+  if (!conversationId) return null;
+  ownedSwarms(conversationId, appDataDirs);
+  for (const base of appDataDirs) {
+    const cached = transcriptCache.get(join(base, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl'));
+    if (cached?.model) return coordinatorInfo(cached.model);
+  }
+  return null;
 }
 function readLatestSwarm(swarmsDir, conversationId, appDataDirs) {
   try {
@@ -376,6 +393,7 @@ export async function getStatus(query = {}, options = {}) {
 
   return {
     prefs: readPrefs(dshHome),
+    coordinator: coordinatorFor(conversationId, appDataDirs),
     tiers: readTierCatalog(PLUGIN_ROOT),
     authMode: auth.mode === 'api' ? 'API Key' : 'Desktop',
     displayState,
