@@ -215,7 +215,7 @@ async function getStatus(query = {}, options = {}) {
     if (!conversationId) return inWorkspaces(a.cwd, workspaces);
     return evidence.rawWorkerTitles.has(a.title);
   }).map(a=>({...a,id:a.sessionId || a.title,usage:{totalTokens:a.totalTokens}}));
-  const singles=[...ownedTasks.map(t=>({...t,status:isRunning(t,now)?'running':(t.status==='running'?'fail':t.status)})),...raw];
+  const singles=[...ownedTasks.map(t=>({...t,id:t.runKey || t.sessionId || t.id,status:isRunning(t,now)?'running':(t.status==='running'?'fail':t.status)})),...raw];
   singles.sort((a,b)=>timestamp(b.updatedAt || b.finishedAt || b.startedAt)-timestamp(a.updatedAt || a.finishedAt || a.startedAt));
   const swarmViews=candidates.map(data=>({data, workers:Object.values(data.workers||{}).map(w=>{ const t=timestamp(w.updatedAt || w.startedAt); const running=w.state==='working' && t && now-t<20*60_000 && Number.isInteger(w.pid) && isPidAlive(w.pid); return {id:w.name,title:`@${w.name}`,profile:w.profile,model:w.model,sandbox:w.sandbox,workspace:w.workspace,status:running?'running':(w.state==='working'?'waiting':w.state),usage:w.usage,elapsedSec:w.elapsedSec,startedAt:w.startedAt,finishedAt:w.finishedAt || w.updatedAt}; })}));
   const liveSwarm=swarmViews[0]?.workers.some(w=>w.status==='running') ? swarmViews[0] : null;

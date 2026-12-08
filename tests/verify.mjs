@@ -1163,6 +1163,11 @@ async function testSwarmSidecarContract() {
       assert.match(html, /prefers-reduced-motion\s*:\s*reduce/);
       assert.match(html, /id="flow"/);
       assert.match(html, /id="modelToggle"[^>]*aria-expanded="true"/);
+      assert.match(html, /\.flow\s*\{[^}]*overflow:\s*hidden/);
+      assert.match(html, /svg\.graph\s*\{[^}]*overflow:\s*hidden/);
+      assert.match(html, /\.flow-node-label\s*\{[^}]*text-overflow:\s*ellipsis/);
+      assert.match(html, /\.name\s*\{[^}]*flex:\s*0 1 auto;\s*min-width:\s*0/);
+      assert.match(html, /\.pill\s*\{[^}]*flex:\s*0 0 auto/);
       const elements = new Map();
       const element = id => {
         if (!elements.has(id)) elements.set(id, { hidden: false, style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, setAttribute(k, v) { this[k] = v; }, addEventListener(k, fn) { this[k] = fn; } });
@@ -1195,6 +1200,33 @@ async function testSwarmSidecarContract() {
       assert.doesNotMatch(element('board').innerHTML, /old running assignment/);
       element('flow').click({ target: { closest: () => ({ dataset: { agent: 'waiting' } }) } });
       assert.match(element('board').innerHTML, /old waiting assignment/);
+
+      // Long single-worker titles must stay bounded in .flow-node-label and not duplicate into .activity.
+      const longTitle = 'Long single-worker task description (Worker 3: verify layout clamping, badge spacing, and duplicate summary suppression).';
+      const agentVar = engine === 'codex' ? 'agents' : 'currentAgents';
+      runInNewContext(`${agentVar} = [
+        { id: 'rk-1', title: ${JSON.stringify(longTitle)}, activityText: ${JSON.stringify(longTitle.slice(0, 96))}, profile: 'default', model: 'gpt-5.4', tier: 'flash', effort: 'high', status: 'running' },
+        { id: 'rk-2', title: '@worker-2', activityText: 'Distinct board report', profile: 'sol', model: 'gpt-5.4', tier: 'pro', effort: 'high', status: 'running' }
+      ]; renderAgents();`, context);
+      assert.match(element('flow').innerHTML, /style="--n:2"/, `${engine}: flow-nodes sets --n`);
+      assert.match(element('flow').innerHTML, /class="flow-node-label"/, `${engine}: flow-node wraps label for ellipsis`);
+      const agentCards = element('agents').innerHTML.split('class="agent ').slice(1);
+      assert.equal(agentCards.length, 2, `${engine}: renders both cards`);
+      assert.doesNotMatch(agentCards[0], /class="activity"/, `${engine}: suppresses duplicate activityText for single worker`);
+      assert.match(agentCards[1], /class="activity"[^>]*>Distinct board report</, `${engine}: keeps distinct swarm activityText`);
+
+      // Concurrent single tasks must receive distinct IDs (runKey) rather than colliding on 'single'.
+      const singleHome = join(tmp, `${engine}-singles`);
+      mkdirSync(singleHome, { recursive: true });
+      const singleTasks = [
+        { runKey: 'run-a', id: 'single', title: 'Task A', conversationId: 'conv-single', pid: process.pid, status: 'running', startedAt: now - 2000, updatedAt: now, usage: { totalTokens: 0 } },
+        { runKey: 'run-b', id: 'single', title: 'Task B', conversationId: 'conv-single', pid: process.pid, status: 'running', startedAt: now - 1000, updatedAt: now, usage: { totalTokens: 0 } }
+      ];
+      writeFileSync(join(singleHome, `${engine}-worker-state.json`), JSON.stringify({ tasks: singleTasks }));
+      const singleStatus = engine === 'codex'
+        ? await codex.getStatus({ conversationId: 'conv-single' }, { codexHome: singleHome, appDataDirs: [] })
+        : await getStatus({ conversationId: 'conv-single' }, { dshHome: singleHome, appDataDirs: [], apiKey: null });
+      assert.deepEqual(new Set(singleStatus.displayedAgents.map(a => a.id)), new Set(['run-a', 'run-b']), `${engine}: concurrent singles have distinct ids`);
       console.log(`  [PASS] ${engine}: history, flow, recent posts and sidebar interactions`);
     }
   } finally { rmSync(tmp, { recursive: true, force: true }); }

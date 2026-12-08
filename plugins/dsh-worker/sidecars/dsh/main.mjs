@@ -322,7 +322,8 @@ export async function getStatus(query = {}, options = {}) {
   const swarmUpdated = timestamp(swarmInfo?.data?.updatedAt);
   const isRunning = t => t.status === 'running' && isPidAlive(t.pid) && now - timestamp(t.updatedAt || t.startedAt) <= 15 * 60_000;
   const latestSingle = tasks.slice().sort((a, b) => timestamp(b.updatedAt || b.finishedAt || b.startedAt) - timestamp(a.updatedAt || a.finishedAt || a.startedAt))[0];
-  const runningSingle = tasks.filter(isRunning).sort((a, b) => timestamp(b.updatedAt || b.startedAt) - timestamp(a.updatedAt || a.startedAt))[0];
+  const runningSingles = tasks.filter(isRunning).sort((a, b) => timestamp(b.updatedAt || b.startedAt) - timestamp(a.updatedAt || a.startedAt));
+  const runningSingle = runningSingles[0];
   const selectedSingle = runningSingle || latestSingle;
   const singleUpdated = timestamp(selectedSingle?.updatedAt || selectedSingle?.finishedAt || selectedSingle?.startedAt);
   const swarmRunning = Object.values(swarmInfo?.data?.workers || {}).some(w => w.state === 'working' && Number.isInteger(w.pid) && isPidAlive(w.pid) && now - timestamp(w.updatedAt || w.startedAt) <= 15 * 60_000);
@@ -369,14 +370,18 @@ export async function getStatus(query = {}, options = {}) {
     displayState = active.length > 0 ? 'active' : (workers.length > 0 ? 'last' : 'idle');
     displayedAgents = active.length > 0 ? active : workers;
   } else if (selectedSingle) {
-    const running = isRunning(selectedSingle);
-    displayState = running ? 'active' : 'last';
-    displayedAgents = [{
-      ...selectedSingle,
-      status: running ? 'running' : (selectedSingle.status === 'running' ? 'waiting' : selectedSingle.status),
-      dispatchedBy: 'coordinator',
-      activityText: String(selectedSingle.title || '').slice(0, 96)
-    }];
+    const liveSingles = runningSingles.length ? runningSingles : [selectedSingle];
+    displayState = runningSingles.length ? 'active' : 'last';
+    displayedAgents = liveSingles.map(t => {
+      const running = isRunning(t);
+      return {
+        ...t,
+        id: t.runKey || t.sessionId || t.id,
+        status: running ? 'running' : (t.status === 'running' ? 'waiting' : t.status),
+        dispatchedBy: 'coordinator',
+        activityText: String(t.title || '').slice(0, 96)
+      };
+    });
   }
 
   displayedAgents = displayedAgents.map(a => ({ ...a, costCny: estimateCostCny(a.usage, a.tier === 'pro' ? 'pro' : (a.model || a.tier), timestamp(a.startedAt || a.finishedAt || a.updatedAt) || now) }));

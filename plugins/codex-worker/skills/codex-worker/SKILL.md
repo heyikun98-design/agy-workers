@@ -33,7 +33,7 @@ AGY 负责澄清、边界、路由与验收；Worker 负责检索、Git 状态�
 
 ## 派工与并发
 
-默认 `single`，用于单文件、强依赖多文件或未定位问题。多文件 ≠ 多独立任务：强依赖任务先锁定接口。多工明确 `depends_on`、`owned_paths`（同路径单写者）、`interface_contract`，下游复用前序路径、行号和契约。独立只读或无需隔离写入的一次性任务可用 `swarm run --auto-kill`；持久写入、多轮续聊或交叉验证用 `init` + `add`，写作者用 `share` worktree。share 从 HEAD 检出，不含主仓未提交改动。
+单任务默认 `single`（用于单文件、强依赖多文件或未定位问题）；同时并行派发 ≥2 个子工时（即使未显式写 `/swarm`）必须走 `codex-dispatch.mjs swarm`（`swarm run --auto-kill` 或 `init` + `add`），严禁并行拉起多个 `single`（`single` 无 `@name` 短名与 `board.md`，且会隐藏侧栏 BOARD）。多文件 ≠ 多独立任务：强依赖任务先锁定接口。多工明确 `depends_on`、`owned_paths`（同路径单写者）、`interface_contract`，下游复用前序路径、行号和契约。独立只读或无需隔离写入的一次性并行任务用 `swarm run --auto-kill`；持久写入、多轮续聊或交叉验证用 `init` + `add`，写作者用 `share` worktree。share 从 HEAD 检出，不含主仓未提交改动。
 
 在目标目录执行，按工单调整选档与权限：
 
