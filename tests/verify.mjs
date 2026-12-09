@@ -100,6 +100,13 @@ function addFakeWorktreeWorker(homeDir, swarmId, repo, name, baseSha, extra = {}
     baseSha,
     worktreeCreatedAt: Date.now(),
     wakeCount: 0,
+    runAttempt: 0,
+    receipt: { present: true, valid: true, status: 'PASS', scopeCompliance: 'PASS', changedFiles: [], checksExecuted: [], checksPassed: [], checksFailed: [], checksNotRun: [], remainingRisks: [], blockers: [], nestedSandbox: false, errors: [] },
+    receiptOutcome: 'pass',
+    completionSnapshot: null,
+    previewSnapshot: null,
+    landEligible: true,
+    landBlockReasons: [],
     landReceipt: null,
     state: 'waiting',
     pid: null,
@@ -1070,7 +1077,7 @@ console.log(JSON.stringify(process.env.ENGINE === 'codex' ? {type:'item.complete
     assert.equal(single('codex', { PROBE_EXIT: '0' }).code, 0);
     assert.equal(readFileSync(calls, 'utf8'), 'xx');
     for (const engine of ['codex', 'dsh']) {
-      const env = { ...base, ENGINE: engine, PROBE_EXIT: '0', RECEIPT: 'status: BLOCKED' };
+      const env = { ...base, ENGINE: engine, PROBE_EXIT: '0', RECEIPT: 'status: BLOCKED\nscope_compliance: UNKNOWN' };
       assert.equal(single(engine, env).code, 3); assert.equal(state(engine).status, 'blocked');
       assert.equal(state(engine).blockedReason, 'worker_reported_blocked');
       const dispatch = engine === 'codex' ? CODEX_DISPATCH : DSH_DISPATCH;
@@ -1081,6 +1088,8 @@ console.log(JSON.stringify(process.env.ENGINE === 'codex' ? {type:'item.complete
       assert.notEqual(add.code, 0, add.stderr); assert.match(add.stdout, /\[BLOCKED\(3\)\]/);
       const swarm = JSON.parse(readFileSync(join(base[engine === 'codex' ? 'CODEX_HOME' : 'DSH_HOME'], 'swarms', sid, 'swarm.json'), 'utf8'));
       assert.equal(swarm.workers.blocked.state, 'blocked');
+      assert.equal(swarm.workers.blocked.blockedReason, 'worker_reported_blocked');
+      assert.equal(swarm.workers.blocked.receiptOutcome, 'blocked');
       const pass = single(engine, { RECEIPT: 'status: BLOCKED\nstatus: PASS\nbody BLOCKED sandbox-exec: sandbox_apply: Operation not permitted' });
       assert.equal(pass.code, 0, pass.stderr); assert.equal(state(engine).status, 'ok'); assert.equal(state(engine).blockedReason, undefined);
       const nested = single(engine, { RECEIPT: 'sandbox-exec: sandbox_apply: Operation not permitted' });
@@ -1287,6 +1296,236 @@ async function testSwarmSidecarContract() {
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
+async function testReceiptAndLandingGate() {
+  console.log('\n=== Testing receipt and landing gate (both engines) ===');
+  const moduleUrls = ['codex', 'dsh'].map(engine => new URL(`../plugins/${engine}-worker/bin/receipt-gate.mjs`, import.meta.url));
+  assert.deepEqual(readFileSync(moduleUrls[0]), readFileSync(moduleUrls[1]), 'receipt gate copies must be byte-identical');
+  const gate = await import(moduleUrls[0].href);
+  const { parseWorkerReceipt: parse, classifyWorkerOutput: classify, captureSnapshotMeta, snapshotsMatch, evaluateWorkerCompletion, evaluateLandingGate } = gate;
+  const pass = 'status: PASS\nchanged_files: [keep.txt]\nscope_compliance: PASS\nchecks_passed: [unit-test]\nchecks_failed: []\nblockers: []';
+  const partial = pass.replace('status: PASS', 'status: PARTIAL');
+  const nested = 'sandbox-exec: sandbox_apply: Operation not permitted';
+  for (const language of ['yaml', 'yml', '']) {
+    const receipt = parse(`Earlier text\n\`\`\`${language}\n${pass}\n\`\`\`\nLater text`);
+    assert.equal(receipt.valid, true);
+    assert.equal(receipt.status, 'PASS');
+    assert.deepEqual(receipt.changedFiles, ['keep.txt']);
+  }
+  assert.equal(parse(`\`\`\`yaml\nstatus: BLOCKED\n\`\`\`\n\`\`\`yaml\n${pass}\n\`\`\``).status, 'PASS');
+  assert.equal(parse(`status: BLOCKED\n${pass}`).status, 'PASS', 'last unfenced status wins');
+  const duplicate = parse(`\`\`\`yaml\n${pass}\nscope_compliance: PASS\n\`\`\``);
+  assert.equal(duplicate.valid, false);
+  assert.ok(duplicate.errors.includes('duplicate_key:scope_compliance'));
+  assert.equal(classify('```yaml\nstatus: PASS\nstatus: PASS\n```').outcome, 'invalid');
+  for (const [text, outcome] of [
+    [pass, 'pass'], [partial, 'partial'], [pass.replace('status: PASS', 'status: BLOCKED'), 'blocked'],
+    [pass.replace('scope_compliance: PASS', 'scope_compliance: FAIL'), 'scope_fail'],
+    [pass.replace('checks_failed: []', 'checks_failed: [unit-test]'), 'checks_failed'],
+    [pass.replace('checks_failed: []', 'checks_failed:\n  - unit-test'), 'checks_failed'],
+    [pass.replace('blockers: []', 'blockers: [dependency]'), 'blockers_present'],
+    ['A plain answer.', 'missing'], ['status: UNKNOWN', 'invalid'], ['status: PASS\nscope_compliance: UNKNOWN', 'invalid']
+  ]) assert.equal(classify(text).outcome, outcome, text);
+  assert.deepEqual(parse('status: PASS\nchecks_failed:\n  - unit-test\n  - lint').checksFailed, ['unit-test', 'lint']);
+  assert.equal(classify(nested).blockedReason, 'nested_sandbox');
+  assert.equal(parse(nested).nestedSandbox, true);
+  assert.equal(parse(`status: BLOCKED\nstatus: PASS\nbody BLOCKED ${nested}`).nestedSandbox, false);
+  assert.equal(classify(`status: BLOCKED\nstatus: PASS\nbody BLOCKED ${nested}`).outcome, 'pass');
+  for (const text of ['status: BLOCKED\nscope_compliance: UNKNOWN', '```yaml\nstatus: BLOCKED\nstatus: PASS\n```']) {
+    const result = classify(text);
+    assert.equal(result.receipt.reportedBlocked, true);
+    assert.equal(result.blocked, true);
+    assert.equal(result.blockedReason, 'worker_reported_blocked');
+    assert.equal(result.outcome, 'blocked');
+  }
+  assert.equal(parse('```yaml\nstatus: BLOCKED\nstatus: UNKNOWN\n```').reportedBlocked, false);
+  const snapshot = { baseSha: 'base', sourceHead: 'head', patchSha256: 'digest', isEmpty: false, commitsAhead: 0, touchedPaths: ['keep.txt'] };
+  const meta = captureSnapshotMeta(snapshot, 1);
+  assert.equal(meta.attempt, 1);
+  assert.deepEqual(meta.touchedPaths, snapshot.touchedPaths);
+  assert.notEqual(meta.touchedPaths, snapshot.touchedPaths);
+  assert.equal(snapshotsMatch(meta, snapshot), true);
+  for (const key of ['baseSha', 'sourceHead', 'patchSha256']) assert.equal(snapshotsMatch(meta, { ...snapshot, [key]: 'changed' }), false);
+  const worker = { state: 'waiting', workspace: 'share', runAttempt: 1, receipt: parse(pass), completionSnapshot: meta, previewSnapshot: null };
+  assert.equal(evaluateWorkerCompletion(worker).eligible, true);
+  assert.equal(evaluateWorkerCompletion({ ...worker, completionSnapshot: null }).eligible, false);
+  assert.equal(evaluateWorkerCompletion({ ...worker, runAttempt: 2 }).eligible, false);
+  assert.equal(evaluateWorkerCompletion({ ...worker, receipt: parse('status: PASS') }).eligible, false);
+  assert.equal(evaluateLandingGate(worker, snapshot).ok, true);
+  assert.equal(evaluateLandingGate({ ...worker, receipt: null }, snapshot).ok, false);
+  const previewGate = evaluateLandingGate({ ...worker, previewSnapshot: { ...meta, patchSha256: 'old' } }, snapshot);
+  assert.equal(previewGate.ok, false);
+  assert.ok(previewGate.reasons.includes('worktree_drifted_since_preview'));
+  const completionGate = evaluateLandingGate(worker, { ...snapshot, patchSha256: 'changed' });
+  assert.ok(completionGate.reasons.includes('worktree_drifted_since_completion'));
+  for (const state of ['working', 'killed']) assert.equal(evaluateLandingGate({ ...worker, state }, snapshot, { allowUnverified: true }).ok, false);
+  assert.equal(evaluateLandingGate(worker, snapshot, { allowUnverified: true, expectedPatchSha256: 'wrong' }).ok, false);
+  assert.ok(Array.isArray(gate.SWARM_RECEIPT_PROMPT_LINES));
+  assert.equal(gate.formatGateTag({ landEligible: true }), 'eligible');
+
+  for (const [engine, dispatch, homeKey] of [['codex', CODEX_DISPATCH, 'CODEX_HOME'], ['dsh', DSH_DISPATCH, 'DSH_HOME']]) {
+    const cases = ['pass', 'partial', 'scope', 'checks', 'missing', 'blocked', 'completion-drift', 'preview-drift', 'expected-hash', 'expected-equals', 'preview-race', 'apply-race', 'killed', 'wake', 'working', 'override-partial', 'override-drift', 'single'];
+    for (const scenario of cases) {
+      const tmp = mkdtempSync(join(tmpdir(), `receipt-${engine}-${scenario}-`));
+      try {
+        const { repo } = initTempGitRepo(tmp);
+        const home = join(tmp, 'home');
+        const fake = join(tmp, 'fake-worker');
+        writeFileSync(fake, `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.env.GATE_EDIT === '1') fs.writeFileSync('keep.txt', process.env.GATE_CONTENT || 'worker update\\n');
+const text = process.env.GATE_RECEIPT;
+console.log(JSON.stringify(process.env.GATE_ENGINE === 'codex' ? { type: 'thread.started', thread_id: 'test-session' } : { type: 'session', sessionId: 'test-session' }));
+console.log(JSON.stringify(process.env.GATE_ENGINE === 'codex' ? { type: 'item.completed', item: { type: 'agent_message', text } } : { type: 'final', text }));
+`);
+        chmodSync(fake, 0o755);
+        const env = { [homeKey]: home, CODEX_BIN: fake, DSH_BIN: fake, CODEX_SANDBOX_EXEC_BIN: '/usr/bin/true', GATE_ENGINE: engine, GATE_RECEIPT: pass, GATE_EDIT: '1' };
+        const call = (args, input, extra = {}) => run('node', [dispatch, ...args], { cwd: repo, env: { ...env, ...extra }, input });
+        const ok = result => assert.equal(result.code, 0, `${engine}/${scenario}: ${result.stdout}\n${result.stderr}`);
+        if (scenario === 'single') {
+          ok(call(['single', '--cwd', repo, '-'], 'Answer a simple question.', { GATE_RECEIPT: 'A plain answer.', GATE_EDIT: '0' }));
+          const tasks = JSON.parse(readFileSync(join(home, `${engine}-worker-state.json`), 'utf8')).tasks;
+          assert.equal(tasks.length, 1);
+          assert.equal(tasks[0].status, 'ok');
+          assert.equal(tasks[0].receiptOutcome, 'missing');
+          continue;
+        }
+        const init = call(['swarm', 'init', '--cwd', repo, '--title', 'Receipt test', '--goal', 'Verify landing gate']);
+        ok(init);
+        const sid = init.stdout.match(/swarm:\s+(\S+)/i)[1];
+        const sf = join(home, 'swarms', sid, 'swarm.json');
+        const state = () => JSON.parse(readFileSync(sf, 'utf8')).workers.worker;
+        const receipt = {
+          partial, 'override-partial': partial,
+          scope: pass.replace('scope_compliance: PASS', 'scope_compliance: FAIL'),
+          checks: pass.replace('checks_failed: []', 'checks_failed: [unit-test]'),
+          missing: 'A plain answer.', blocked: pass.replace('status: PASS', 'status: BLOCKED')
+        }[scenario] || pass;
+        const add = call(['swarm', 'add', '--swarm', sid, '-'], JSON.stringify([{ name: 'worker', workspace: 'share', brief: 'Update keep.txt and report checks.' }]), { GATE_RECEIPT: receipt });
+        if (scenario === 'blocked') assert.notEqual(add.code, 0); else ok(add);
+        const original = state();
+        assert.equal(original.runAttempt, 1);
+        const land = (...args) => call(['swarm', 'land', '--swarm', sid, '--name', 'worker', ...args]);
+        const unchanged = () => {
+          assert.equal(readFileSync(join(repo, 'keep.txt'), 'utf8'), 'initial keep\n');
+          assert.equal(run('git', ['status', '--porcelain'], { cwd: repo }).stdout, '');
+          assert.equal(state().landReceipt, null);
+        };
+        const refused = result => { assert.notEqual(result.code, 0, `${engine}/${scenario}: should refuse landing`); unchanged(); };
+        if (['partial', 'scope', 'checks', 'missing', 'blocked'].includes(scenario)) {
+          refused(land('--apply'));
+          continue;
+        }
+        if (['completion-drift', 'preview-drift', 'override-drift'].includes(scenario)) {
+          if (scenario === 'preview-drift') {
+            ok(land());
+            assert.equal(state().previewSnapshot.patchSha256, original.completionSnapshot.patchSha256);
+          }
+          writeFileSync(join(original.worktreePath, 'keep.txt'), 'after completion\n');
+          const rejected = land('--apply');
+          refused(rejected);
+          assert.match(rejected.stdout + rejected.stderr, /drift/i);
+          const status = call(['swarm', 'status', '--swarm', sid]);
+          ok(status);
+          assert.match(status.stdout, /gate=blocked\([^)]*worktree_drifted_since_completion/);
+          if (scenario !== 'override-drift') continue;
+        }
+        if (scenario === 'working') {
+          const data = JSON.parse(readFileSync(sf, 'utf8'));
+          data.workers.worker.state = 'working';
+          writeFileSync(sf, JSON.stringify(data));
+          refused(land('--apply', '--allow-unverified'));
+          continue;
+        }
+        if (scenario === 'killed') {
+          const data = JSON.parse(readFileSync(sf, 'utf8'));
+          data.workers.worker.state = 'killed';
+          writeFileSync(sf, JSON.stringify(data));
+          refused(land());
+          assert.match(call(['swarm', 'status', '--swarm', sid]).stdout, /gate=blocked\([^)]*worker_not_active/);
+          continue;
+        }
+        if (scenario === 'preview-race' || scenario === 'apply-race') {
+          // Deterministically inject a newer wake during Git snapshot capture.
+          const bin = join(tmp, 'bin');
+          mkdirSync(bin);
+          const realGit = run('which', ['git']).stdout.trim();
+          const gitWrapper = join(bin, 'git');
+          writeFileSync(gitWrapper, `#!/usr/bin/env node
+const fs = require('node:fs');
+const cp = require('node:child_process');
+const args = process.argv.slice(2);
+if (args.includes('--binary')) {
+  const data = JSON.parse(fs.readFileSync(process.env.RACE_STATE, 'utf8'));
+  Object.assign(data.workers.worker, JSON.parse(process.env.RACE_PATCH));
+  fs.writeFileSync(process.env.RACE_STATE, JSON.stringify(data));
+}
+const result = cp.spawnSync(process.env.REAL_GIT, args, { stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`);
+          chmodSync(gitWrapper, 0o755);
+          const patch = { runAttempt: 2, state: 'working', receipt: null, completionSnapshot: null, previewSnapshot: null, landReceipt: { state: 'newer' } };
+          const raced = call(['swarm', 'land', '--swarm', sid, '--name', 'worker', ...(scenario === 'apply-race' ? ['--apply'] : [])], undefined,
+            { PATH: `${bin}:${process.env.PATH}`, REAL_GIT: realGit, RACE_STATE: sf, RACE_PATCH: JSON.stringify(patch) });
+          if (scenario === 'preview-race') ok(raced);
+          else {
+            assert.notEqual(raced.code, 0);
+            assert.match(raced.stderr, /changed during landing snapshot/);
+            assert.equal(readFileSync(join(repo, 'keep.txt'), 'utf8'), 'initial keep\n');
+          }
+          for (const [key, value] of Object.entries(patch)) assert.deepEqual(state()[key], value, key);
+          continue;
+        }
+        if (scenario === 'expected-equals') {
+          const hash = original.completionSnapshot.patchSha256;
+          const typo = land('--expected-patch-sha25', hash);
+          refused(typo);
+          assert.match(typo.stderr, /Unknown option for swarm land: --expected-patch-sha25/);
+          refused(land('--expected-patch-sha256=invalid'));
+          refused(land('--expected-patch-sha256', 'invalid'));
+          const wrongPreview = land(`--expected-patch-sha256=${'0'.repeat(64)}`);
+          ok(wrongPreview);
+          assert.match(wrongPreview.stdout, /Gate: BLOCKED \(expected_patch_sha256_mismatch\)/);
+          const exactPreview = land(`--expected-patch-sha256=${hash}`);
+          ok(exactPreview);
+          assert.doesNotMatch(exactPreview.stdout, /Gate: BLOCKED/);
+          refused(land('--apply', `--expected-patch-sha256=${'0'.repeat(64)}`));
+          ok(land('--apply', `--expected-patch-sha256=${hash}`));
+        } else if (scenario === 'expected-hash') {
+          refused(land('--apply', '--expected-patch-sha256', '0'.repeat(64)));
+          refused(land('--apply', '--expected-patch-sha256', '0'.repeat(64), '--allow-unverified'));
+          ok(land('--apply', '--expected-patch-sha256', original.completionSnapshot.patchSha256));
+        } else if (scenario === 'wake') {
+          ok(land());
+          const wake = (text, content) => call(['swarm', 'wake', '--swarm', sid, '--name', 'worker', '-m', 'Continue the update.'], undefined, { GATE_RECEIPT: text, GATE_CONTENT: content });
+          ok(wake(partial, 'partial update\n'));
+          assert.equal(state().runAttempt, 2);
+          assert.equal(state().landEligible, false);
+          assert.equal(state().previewSnapshot, null);
+          refused(land('--apply'));
+          ok(wake(pass, 'final update\n'));
+          assert.equal(state().runAttempt, 3);
+          assert.equal(state().completionSnapshot.attempt, 3);
+          assert.notEqual(state().completionSnapshot.patchSha256, original.completionSnapshot.patchSha256);
+          assert.equal(state().landEligible, true);
+          ok(land('--apply'));
+        } else if (scenario.startsWith('override-')) {
+          if (scenario === 'override-partial') refused(land('--apply'));
+          ok(land('--apply', '--allow-unverified'));
+        } else {
+          // Direct apply: no preview or manual verification command required.
+          ok(land('--apply'));
+        }
+        const landed = state();
+        assert.equal(landed.landReceipt.attempt, landed.runAttempt);
+        assert.equal(landed.landReceipt.receiptStatus, scenario === 'override-partial' ? 'PARTIAL' : 'PASS');
+        assert.equal(landed.landReceipt.unverifiedOverride, scenario.startsWith('override-'));
+        assert.equal(readFileSync(join(repo, 'keep.txt'), 'utf8'), scenario === 'wake' ? 'final update\n' : scenario === 'override-drift' ? 'after completion\n' : 'worker update\n');
+      } finally { rmSync(tmp, { recursive: true, force: true }); }
+      console.log(`  [PASS] ${engine}: ${scenario}`);
+    }
+  }
+}
+
 async function main() {
   // The suite uses fake workers; keep unrelated tests independent of the host Seatbelt.
   process.env.CODEX_SANDBOX_EXEC_BIN = '/usr/bin/true';
@@ -1296,6 +1535,7 @@ async function main() {
   }
   console.log('[PASS] node --check passed on all 4 .mjs files');
 
+  await testReceiptAndLandingGate();
   await testSwarmSidecarContract();
   await testCodexModelPreferences();
   await testCodexModelSelection();

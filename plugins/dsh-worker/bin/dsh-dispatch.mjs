@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkerSelection } from '../lib/prefs.mjs';
+import { SWARM_RECEIPT_PROMPT_LINES, classifyWorkerOutput, captureSnapshotMeta, evaluateWorkerCompletion, evaluateLandingGate, formatGateTag } from './receipt-gate.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
@@ -163,14 +164,6 @@ function formatUsage(u) {
   return `${formatCompactNum(total)} tok (new ${formatCompactNum(inp)}, cached ${formatCompactNum(cached)}, out ${formatCompactNum(out)})`;
 }
 
-function detectBlockedOutput(stdout) {
-  const statuses = [...String(stdout || '').matchAll(/^\s*status\s*:\s*(PASS|PARTIAL|BLOCKED)\b/gim)];
-  if (statuses.length) return statuses.at(-1)[1].toUpperCase() === 'BLOCKED'
-    ? { blocked: true, blockedReason: 'worker_reported_blocked' } : { blocked: false };
-  return /sandbox-exec:\s*sandbox_apply:\s*Operation not permitted/i.test(stdout)
-    ? { blocked: true, blockedReason: 'nested_sandbox' } : { blocked: false };
-}
-
 function runSingleDsh({
   dshBin,
   prompt,
@@ -273,9 +266,13 @@ function runSingleDsh({
       if (finalError) errLines.push(finalError);
       const outputText = finalText || textChunks.join('') || (code === 0 ? '' : rawStdout);
       const effectiveCode = timedOut ? 124 : (finalError && (code ?? 0) === 0 ? 1 : (code ?? 1));
-      const blocked = effectiveCode === 0 && !timedOut ? detectBlockedOutput(outputText) : { blocked: false };
+      const classified = classifyWorkerOutput(outputText);
+      const blocked = effectiveCode === 0 && !timedOut ? classified : { blocked: false };
       resolvePromise({
-        ...blocked,
+        blocked: blocked.blocked,
+        blockedReason: blocked.blockedReason,
+        receipt: classified.receipt,
+        receiptOutcome: classified.outcome,
         exitCode: blocked.blocked ? (blocked.blockedReason === 'nested_sandbox' ? 71 : 3) : effectiveCode,
         elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1),
         stdout: truncateText(redact(outputText), maxChars, label),
@@ -289,6 +286,23 @@ function runSingleDsh({
     child.stdin.write(prompt.endsWith('\n') ? prompt : `${prompt}\n`);
     child.stdin.end();
   });
+}
+
+function recordWorkerCompletion(worker, result) {
+  worker.receipt = result.receipt || null;
+  worker.receiptOutcome = result.receiptOutcome || '';
+  worker.completionSnapshot = null;
+  worker.previewSnapshot = null;
+  let snapshotFailed = false;
+  if (worker.workspace === 'share') {
+    try {
+      worker.completionSnapshot = captureSnapshotMeta(buildWorktreeSnapshot(worker.worktreePath, worker.baseSha, { maxUntrackedBytes: Infinity }), worker.runAttempt || 0);
+    } catch { snapshotFailed = true; }
+  }
+  const completion = evaluateWorkerCompletion(worker);
+  worker.landEligible = completion.eligible && !snapshotFailed;
+  worker.landBlockReasons = [...completion.reasons];
+  if (snapshotFailed && !worker.landBlockReasons.includes('snapshot_capture_failed')) worker.landBlockReasons.push('snapshot_capture_failed');
 }
 
 // --- Swarm storage helpers ---------------------------------------------------
@@ -516,6 +530,8 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       cwd: taskCwd,
       worktreePath,
       baseSha, worktreeCreatedAt: worktreePath ? Date.now() : null, wakeCount: 0, landReceipt: null,
+      runAttempt: 1, receipt: null, receiptOutcome: '', completionSnapshot: null, previewSnapshot: null,
+      landEligible: false, landBlockReasons: ['worker_running'],
       state: 'working',
       pid: process.pid,
       sessionId: '',
@@ -541,7 +557,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
         `--- 你的任务 ---`,
         w.brief,
         `--- 回报要求 ---`,
-        `只返回简短结构化汇报（改动路径或核心结论、执行的验证命令与结果、给其他成员的接口提醒或阻塞），控制在 15 行内，不要执行 git commit。`
+        ...SWARM_RECEIPT_PROMPT_LINES
       ].join('\n');
 
       const addDirs = [...new Set([...w.addDirs, dirname(ctx.boardFile), ...(w.mode !== 'read-only' ? [ctx.dir] : [])].map(d => resolve(d)))];
@@ -575,12 +591,13 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       cur.pid = null;
       cur.elapsedSec = res.elapsedSec;
       cur.finishedAt = Date.now();
+      recordWorkerCompletion(cur, res);
       const diff = w.workspace === 'share' ? getGitDiffStat(w.taskCwd) : { diffStat: '', diffStatSummary: '' };
       cur.diffStat = diff.diffStat;
       saveSwarmWorker(ctx.file, w.name, cur);
 
       postToBoard(ctx.boardFile, w.name, boardReceipt(res.stdout || (res.exitCode !== 0 ? `[FAILED ${res.exitCode}] ${res.stderrTail}` : '(no output)'), diff.diffStatSummary));
-      results[idx] = { ...w, ...res, diffStat: cur.diffStat, sessionId: cur.sessionId };
+      results[idx] = { ...w, ...res, diffStat: cur.diffStat, sessionId: cur.sessionId, landEligible: cur.landEligible, landBlockReasons: cur.landBlockReasons };
     }
   }
 
@@ -594,6 +611,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
     if (!ok) anyFailed = true;
     lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.tier}/${r.effort}, ${r.workspace}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
     if (r.stdout) lines.push(r.stdout);
+    if (r.workspace === 'share' && !r.landEligible) lines.push(`Gate: INELIGIBLE (${r.landBlockReasons.join(', ')})`);
     if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
     if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
   }
@@ -644,7 +662,7 @@ function cleanupWorktreeAfterLand(ctx, w, repoRoot) {
 async function handleSwarm(argv) {
   const SWARM_USAGE = [
     'Usage: dsh-dispatch.mjs swarm <init|add|run|wake|post|status|land|kill|prune> [options]',
-    '  land --swarm <id> --name <worker> [--apply [--kill]] [--allow-drift] [--allow-large]',
+    '  land --swarm <id> --name <worker> [--apply [--kill]] [--allow-drift] [--allow-large] [--expected-patch-sha256 <64hex>] [--allow-unverified]',
     '    --kill requires --apply; after a clean land it safely removes the worker worktree.',
     '    Cleanup failure after landing prints: LANDED; KILL_FAILED: <worktreePath> (<reason>)'
   ].join('\n');
@@ -663,6 +681,9 @@ async function handleSwarm(argv) {
     autoKill: false,
     apply: false,
     killAfterLand: false,
+    expectedPatchSha256: '',
+    hasExpectedPatchSha256: false,
+    allowUnverified: false,
     all: false,
     inputFile: '-'
   };
@@ -687,6 +708,9 @@ async function handleSwarm(argv) {
     else if (a === '--board') opts.board = resolve(argv[++i]);
     else if (a === '--allow-drift') opts.allowDrift = true;
     else if (a === '--allow-large') opts.allowLarge = true;
+    else if (a.startsWith('--expected-patch-sha256=')) { opts.hasExpectedPatchSha256 = true; opts.expectedPatchSha256 = a.slice('--expected-patch-sha256='.length); }
+    else if (a === '--expected-patch-sha256') { opts.hasExpectedPatchSha256 = true; opts.expectedPatchSha256 = argv[++i]; }
+    else if (a === '--allow-unverified') opts.allowUnverified = true;
     else if (a === '--force') opts.force = true;
     else if (a === '--fresh') opts.fresh = true;
     else if (a === '--stale') opts.stale = true;
@@ -694,6 +718,7 @@ async function handleSwarm(argv) {
     else if (a === '--max-age-hours') opts.maxAgeHours = Number(argv[++i]);
     else if (a === '--all') opts.all = true;
     else if (a === '-' || !a.startsWith('--')) opts.inputFile = a;
+    else if (action === 'land') throw new Error(`Unknown option for swarm land: ${a}`);
   }
 
   if (!action || action === '--help' || action === '-h') { console.log(SWARM_USAGE); return; }
@@ -751,15 +776,16 @@ async function handleSwarm(argv) {
     ];
     for (const w of wList) {
       let wtNote = '';
+      let snap = null;
       if (w.workspace === 'share' && w.worktreePath && existsSync(w.worktreePath) && w.state !== 'killed') {
         try {
-          const snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
+          snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
           const drift = gitText(ctx.data.cwd, ['rev-list', '--count', `${w.baseSha}..HEAD`]);
           const state = receiptMatches(w, snap) ? 'landed' : (snap.isEmpty && !snap.commitsAhead && !snap.untrackedFiles.length ? 'clean' : 'dirty');
           wtNote = ` | wt: ${state}, age=${worktreeAge(w.worktreeCreatedAt || w.startedAt)}, mainDrift=${drift}, ahead=${snap.commitsAhead}, untracked=${snap.untrackedFiles.length}`;
         } catch (e) { wtNote = ` | wt: unknown (${e.message})`; }
       }
-      lines.push(`- @${w.name} [${w.state}] (${w.tier}/${w.effort}, ${w.mode}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote})`);
+      lines.push(`- @${w.name} [${w.state}] (${w.tier}/${w.effort}, ${w.mode}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? `, gate=${formatGateTag(w, snap)}` : ''})`);
     }
     const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8'));
     lines.push(`\n### Board (recent)\n${boardTail}`);
@@ -809,18 +835,36 @@ async function handleSwarm(argv) {
         const prevUsage = w.usage || {};
         w.tier = tier;
         w.effort = effort;
-        w.state = 'working';
-        w.pid = process.pid;
-        w.startedAt = Date.now();
-        w.updatedAt = Date.now();
-        saveSwarmWorker(ctx.file, w.name, w);
+        const startWake = () => {
+          const latestWorker = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
+          if (!latestWorker || latestWorker.state === 'killed' || latestWorker.state === 'working') throw new Error(`Worker @${w.name} is no longer available for wake.`);
+          w.runAttempt = latestWorker.runAttempt;
+          w.landReceipt = latestWorker.landReceipt;
+          w.state = 'working';
+          w.runAttempt = Number(w.runAttempt || 0) + 1;
+          w.receipt = null;
+          w.receiptOutcome = '';
+          w.completionSnapshot = null;
+          w.previewSnapshot = null;
+          w.landEligible = false;
+          w.landBlockReasons = ['worker_running'];
+          w.pid = process.pid;
+          w.startedAt = Date.now();
+          w.updatedAt = Date.now();
+          saveSwarmWorker(ctx.file, w.name, w);
+        };
+        if (w.workspace === 'share') {
+          const repoRoot = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
+          const landLock = join(resolve(repoRoot, gitText(repoRoot, ['rev-parse', '--git-common-dir'])), 'swarm-land.lock');
+          withDirLock(landLock, startWake);
+        } else startWake();
 
         postToBoard(ctx.boardFile, 'coordinator', `@${w.name}: ${t.message}`);
         const patches = resolvePatches([], effort, tier);
         const prompt = [
           `协调者唤醒了 @${w.name}（仅在需要最新跨成员契约时按需重读共享留言板 ${ctx.boardFile}）：`,
           t.message,
-          `完成后简短汇报（15 行内），不要 git commit。`
+          ...SWARM_RECEIPT_PROMPT_LINES
         ].join('\n');
 
         const res = await runSingleDsh({
@@ -849,12 +893,13 @@ async function handleSwarm(argv) {
         w.pid = null;
         w.elapsedSec = res.elapsedSec;
         w.finishedAt = Date.now();
+        recordWorkerCompletion(w, res);
         const diff = w.workspace === 'share' ? getGitDiffStat(w.cwd) : { diffStat: '', diffStatSummary: '' };
         w.diffStat = diff.diffStat;
         saveSwarmWorker(ctx.file, w.name, w);
 
         postToBoard(ctx.boardFile, w.name, boardReceipt(res.stdout || `[FAILED ${res.exitCode}] ${res.stderrTail}`, diff.diffStatSummary));
-        results[idx] = { name: w.name, tier, effort, ...res, diffStat: w.diffStat };
+        results[idx] = { name: w.name, tier, effort, ...res, diffStat: w.diffStat, workspace: w.workspace, landEligible: w.landEligible, landBlockReasons: w.landBlockReasons };
       }
     }
 
@@ -866,6 +911,7 @@ async function handleSwarm(argv) {
       if (!ok) anyFailed = true;
       lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.elapsedSec}s, ${formatUsage(r.usage)})`);
       if (r.stdout) lines.push(r.stdout);
+      if (r.workspace === 'share' && !r.landEligible) lines.push(`Gate: INELIGIBLE (${r.landBlockReasons.join(', ')})`);
       if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
       if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
     }
@@ -875,20 +921,44 @@ async function handleSwarm(argv) {
   }
 
   if (action === 'land') {
+    const expectedSha = String(opts.expectedPatchSha256 || '').trim().toLowerCase();
+    if (opts.hasExpectedPatchSha256 && !/^[0-9a-f]{64}$/.test(expectedSha)) throw new Error('Invalid --expected-patch-sha256 value.');
     if (opts.killAfterLand && !opts.apply) throw new Error('--kill requires --apply');
     const repoRoot = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
-    const w = ctx.data.workers[opts.name];
+    let w = ctx.data.workers[opts.name];
     if (!w || w.state === 'killed' || !w.worktreePath || !existsSync(w.worktreePath)) throw new Error(`Worker @${opts.name} has no active share worktree.`);
     const patchFile = join(ctx.dir, 'patches', `${w.name}.patch`);
     if (!opts.apply) {
       const snapshot = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: opts.allowLarge ? Infinity : 5 * 1024 * 1024 });
       mkdirSync(dirname(patchFile), { recursive: true });
       writeFileSync(patchFile, snapshot.patchBuffer);
+      const gate = evaluateLandingGate(w, snapshot, { expectedPatchSha256: expectedSha, allowUnverified: Boolean(opts.allowUnverified) });
+      const previewAttempt = Number(w.runAttempt || 0);
+      const previewMeta = captureSnapshotMeta(snapshot, previewAttempt);
+      withDirLock(`${ctx.file}.lock`, () => {
+        const latest = JSON.parse(readFileSync(ctx.file, 'utf8'));
+        const current = latest.workers[w.name];
+        if (current && Number(current.runAttempt || 0) === previewAttempt && current.state !== 'working' && current.state !== 'killed') {
+          current.previewSnapshot = previewMeta;
+          writeSwarm(ctx.file, latest);
+        }
+      });
+      if (!gate.ok) console.log(`Gate: BLOCKED (${gate.reasons.join(', ')})`);
       console.log(`Exported ${patchFile} (${snapshot.touchedPaths.length} files, ${snapshot.commitsAhead} commits ahead, sha256=${snapshot.patchSha256})`);
       return;
     }
     withDirLock(landLockPath(repoRoot), () => {
+      const latest = JSON.parse(readFileSync(ctx.file, 'utf8'));
+      const latestW = latest.workers?.[opts.name];
+      if (!latestW || latestW.state === 'killed' || !latestW.worktreePath || !existsSync(latestW.worktreePath)) throw new Error(`Worker @${opts.name} has no active share worktree.`);
+      w = latestW;
       const snapshot = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: opts.allowLarge ? Infinity : 5 * 1024 * 1024 });
+      const latestAfterSnap = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
+      if (!latestAfterSnap || latestAfterSnap.state === 'working' || latestAfterSnap.state === 'killed' || Number(latestAfterSnap.runAttempt || 0) !== Number(w.runAttempt || 0)) {
+        throw new Error('Worker changed during landing snapshot; refusing to apply.');
+      }
+      const gate = evaluateLandingGate(latestW, snapshot, { expectedPatchSha256: expectedSha, allowUnverified: Boolean(opts.allowUnverified) });
+      if (!gate.ok) throw new Error(gate.message);
       const targetHead = gitText(repoRoot, ['rev-parse', 'HEAD']);
       if (targetHead !== snapshot.baseSha && !opts.allowDrift) throw new Error(`Main HEAD drifted from ${snapshot.baseSha} to ${targetHead}; use --allow-drift to review and proceed.`);
       const dirty = statusPaths(repoRoot);
@@ -910,8 +980,8 @@ async function handleSwarm(argv) {
       writeFileSync(applyPatchFile, snapshot.patchBuffer);
       try {
         git(repoRoot, ['apply', '--check', '--whitespace=nowarn', applyPatchFile], { stdio: 'inherit' });
-        w.landReceipt = { baseSha: snapshot.baseSha, sourceHead: snapshot.sourceHead, patchSha256: snapshot.patchSha256, targetHead, state: 'prepared', at: Date.now() };
-        saveSwarmWorker(ctx.file, w.name, w);
+        w.landReceipt = { baseSha: snapshot.baseSha, sourceHead: snapshot.sourceHead, patchSha256: snapshot.patchSha256, targetHead, attempt: w.runAttempt || 0, receiptStatus: w.receipt?.status || 'MISSING', unverifiedOverride: gate.unverifiedOverride, state: 'prepared', at: Date.now() };
+        saveSwarmWorker(ctx.file, w.name, { landReceipt: w.landReceipt });
         git(repoRoot, ['apply', '--whitespace=nowarn', applyPatchFile], { stdio: 'inherit' });
       } finally {
         try { rmSync(applyPatchFile, { force: true }); } catch (err) {
@@ -919,7 +989,7 @@ async function handleSwarm(argv) {
         }
       }
       w.landReceipt = { ...w.landReceipt, state: 'applied', appliedAt: Date.now() };
-      saveSwarmWorker(ctx.file, w.name, w);
+      saveSwarmWorker(ctx.file, w.name, { landReceipt: w.landReceipt });
       postToBoard(ctx.boardFile, 'coordinator', `Landed @${w.name} patch into main workspace (${snapshot.patchSha256}).`);
       console.log(`Applied ${patchFile} cleanly into ${repoRoot}`);
       if (opts.killAfterLand) {
@@ -1020,7 +1090,8 @@ async function handleSingle(opts) {
     patches, addDirs: opts.addDirs, timeoutSec: opts.timeout, maxChars: opts.maxChars, label: 'single',
     onProgress: ({ sessionId: sid, usage }) => recordTaskState({ runKey, sessionId: sid, usage })
   });
-  recordTaskState({ runKey, sessionId: res.sessionId, usage: res.usage, status: res.blocked ? 'blocked' : (res.exitCode === 0 ? 'ok' : 'fail'), blockedReason: res.blockedReason, elapsedSec: res.elapsedSec, pid: null, finishedAt: Date.now() });
+  recordTaskState({ runKey, sessionId: res.sessionId, usage: res.usage, receipt: res.receipt, receiptOutcome: res.receiptOutcome, status: res.blocked ? 'blocked' : (res.exitCode === 0 ? 'ok' : 'fail'), blockedReason: res.blockedReason, elapsedSec: res.elapsedSec, pid: null, finishedAt: Date.now() });
+  if (res.receipt?.present && !['pass', 'blocked'].includes(res.receiptOutcome)) console.error(`[receipt] outcome=${res.receiptOutcome}`);
   if (res.stdout) process.stdout.write(`${res.stdout}\n`);
   if (opts.permissionMode !== 'read-only' && isGitRepo(opts.cwd)) {
     const { status, diffStat } = getGitDiffStat(opts.cwd);
