@@ -445,7 +445,25 @@ function landLockPath(repoRoot) {
 }
 
 function readInput(inputFile) {
+  if (inputFile === '-' && process.stdin.isTTY === true) throw new Error('Cannot read input from a terminal; provide a file or pipe input via stdin.');
   return inputFile === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(inputFile), 'utf8');
+}
+
+const SINGLE_VALUE_OPTIONS = new Set(['--cwd', '--mode', '--permission-mode', '--tier', '--model-tier', '--effort', '--reasoning-effort', '--session-id', '--conversation', '--timeout', '--max-chars', '--patch', '--add-dir']);
+const SWARM_VALUE_OPTIONS = new Set(['--cwd', '--swarm', '--conversation', '--title', '--goal', '--name', '--author', '--message', '-m', '--concurrency', '-c', '--timeout', '--max-chars', '--board', '--expected-patch-sha256', '--max-age-hours']);
+
+function hasOptionHelp(args, valueOptions) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--help' || args[i] === '-h') return true;
+    if (valueOptions.has(args[i])) i++;
+  }
+  return false;
+}
+
+function requireOptionValue(args, index) {
+  const value = args[index + 1];
+  if (value === undefined) throw new Error(`Missing value for option: ${args[index]}`);
+  return value;
 }
 
 // Parse and validate specs BEFORE creating swarm state, so bad JSON/tier/effort
@@ -667,6 +685,13 @@ async function handleSwarm(argv) {
     '    Cleanup failure after landing prints: LANDED; KILL_FAILED: <worktreePath> (<reason>)'
   ].join('\n');
   const action = argv[0];
+  if (action === '--help' || action === '-h') { console.log(SWARM_USAGE); return; }
+  if (!['init', 'add', 'run', 'wake', 'post', 'status', 'land', 'kill', 'prune'].includes(action)) {
+    console.error(SWARM_USAGE);
+    process.exitCode = 2;
+    return;
+  }
+  if (hasOptionHelp(argv.slice(1), SWARM_VALUE_OPTIONS)) { console.log(SWARM_USAGE); return; }
   const opts = {
     cwd: process.cwd(),
     swarmId: '',
@@ -690,6 +715,7 @@ async function handleSwarm(argv) {
 
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
+    if (SWARM_VALUE_OPTIONS.has(a)) requireOptionValue(argv, i);
     if (a === '--model' || a.startsWith('--model=')) throw new Error('DSH has no direct --model support; see the dsh-worker skill for patch limitations.');
     if (a === '--cwd') opts.cwd = resolve(argv[++i]);
     else if (a === '--swarm') opts.swarmId = argv[++i];
@@ -717,11 +743,10 @@ async function handleSwarm(argv) {
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--max-age-hours') opts.maxAgeHours = Number(argv[++i]);
     else if (a === '--all') opts.all = true;
-    else if (a === '-' || !a.startsWith('--')) opts.inputFile = a;
+    else if (a === '-' || !a.startsWith('-')) opts.inputFile = a;
     else if (action === 'land') throw new Error(`Unknown option for swarm land: ${a}`);
+    else throw new Error(`Unknown option: ${a}`);
   }
-
-  if (!action || action === '--help' || action === '-h') { console.log(SWARM_USAGE); return; }
 
   if (action === 'init') {
     const { swarmId, boardFile } = initSwarm(opts);
@@ -1053,6 +1078,7 @@ function parseSingleArgs(argv) {
   const opts = { cwd: process.cwd(), permissionMode: 'read-only', tier: 'flash', effort: '', sessionId: '', timeout: 300, maxChars: 4000, patches: [], addDirs: [], inputFile: '-' };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
+    if (SINGLE_VALUE_OPTIONS.has(a)) requireOptionValue(argv, i);
     if (a === '--cwd') opts.cwd = resolve(argv[++i]);
     else if (a === '--mode' || a === '--permission-mode') opts.permissionMode = argv[++i];
     else if (a === '--tier' || a === '--model-tier') opts.tier = argv[++i];
@@ -1064,7 +1090,7 @@ function parseSingleArgs(argv) {
     else if (a === '--max-chars') opts.maxChars = Number(argv[++i]) || 4000;
     else if (a === '--patch') opts.patches.push(argv[++i]);
     else if (a === '--add-dir') opts.addDirs.push(argv[++i]);
-    else if (a === '-' || !a.startsWith('--')) opts.inputFile = a;
+    else if (a === '-' || !a.startsWith('-')) opts.inputFile = a;
     else throw new Error(`Unknown option: ${a}`);
   }
   return opts;
@@ -1114,12 +1140,17 @@ async function handleSingle(opts) {
 }
 
 const sub = process.argv[2];
+const SINGLE_USAGE = 'Usage: dsh-dispatch.mjs single [--cwd DIR] [--mode MODE] [--tier TIER] [--session-id ID] [options] [input]';
 if (sub === 'swarm') {
   handleSwarm(process.argv.slice(3)).catch((e) => { console.error(e.message || e); process.exit(1); });
-} else if (sub === 'single' && ['--help', '-h'].includes(process.argv[3])) {
-  console.log('Usage: dsh-dispatch.mjs single [--cwd DIR] [--mode MODE] [--tier TIER] [--session-id ID] [options] [input]');
+} else if (sub === 'single' && hasOptionHelp(process.argv.slice(3), SINGLE_VALUE_OPTIONS)) {
+  console.log(SINGLE_USAGE);
 } else if (sub === 'single') {
-  handleSingle(parseSingleArgs(process.argv.slice(2))).catch((e) => { console.error(e.message || e); process.exit(1); });
+  try {
+    handleSingle(parseSingleArgs(process.argv.slice(2))).catch((e) => { console.error(e.message || e); process.exit(1); });
+  } catch (e) { console.error(e.message || e); process.exitCode = 1; }
+} else if (sub === '--help' || sub === '-h') {
+  console.log('Usage: dsh-dispatch.mjs <single|swarm> ...');
 } else {
   console.error('Usage: dsh-dispatch.mjs <single|swarm> ...');
   process.exit(2);

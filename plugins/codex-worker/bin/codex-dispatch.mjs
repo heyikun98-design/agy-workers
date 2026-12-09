@@ -424,6 +424,7 @@ function pathsCollide(a, b) { return a === b || a.startsWith(`${b}/`) || b.start
 function ageLabel(ms) { const m = Math.max(0, Math.floor(ms / 60000)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h`; }
 
 function readInput(inputFile) {
+  if (inputFile === '-' && process.stdin.isTTY) throw new Error('Provide an input file or pipe input via a pipe or heredoc.');
   return inputFile === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(inputFile), 'utf8');
 }
 
@@ -673,6 +674,12 @@ async function handleSwarm(argv) {
     console.log(SWARM_USAGE);
     return;
   }
+  if (!['init', 'add', 'run', 'wake', 'post', 'status', 'land', 'kill', 'prune'].includes(action)) {
+    console.error(SWARM_USAGE);
+    process.exitCode = 2;
+    return;
+  }
+  const valueOptions = new Set(['--cwd', '--swarm', '--conversation', '--title', '--goal', '--name', '--author', '--message', '-m', '--concurrency', '-c', '--timeout', '--max-chars', '--reasoning-effort', '--effort', '--model', '--board', '--expected-patch-sha256', '--max-age-hours']);
   const opts = {
     cwd: process.cwd(),
     swarmId: '',
@@ -696,6 +703,8 @@ async function handleSwarm(argv) {
 
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--help' || a === '-h') { console.log(SWARM_USAGE); return; }
+    if (valueOptions.has(a) && i + 1 >= argv.length) throw new Error(`${a} requires a value.`);
     if (a === '--cwd') opts.cwd = resolve(argv[++i]);
     else if (a === '--swarm') opts.swarmId = argv[++i];
     else if (a === '--conversation') opts.conversation = argv[++i];
@@ -725,8 +734,9 @@ async function handleSwarm(argv) {
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--max-age-hours') opts.maxAgeHours = Number(argv[++i]);
     else if (a === '--all') opts.all = true;
-    else if (a === '-' || !a.startsWith('--')) opts.inputFile = a;
+    else if (a === '-' || !a.startsWith('-')) opts.inputFile = a;
     else if (action === 'land') throw new Error(`Unknown option for swarm land: ${a}`);
+    else throw new Error(`Unknown option: ${a}`);
   }
 
   if (action === 'init') {
@@ -1073,15 +1083,19 @@ function recordSingle(task) {
   });
 }
 async function handleSingle(argv) {
+  const SINGLE_USAGE = 'Usage: codex-dispatch.mjs single [options] [input-file|-]';
+  const valueOptions = new Set(['--model', '--profile', '--reasoning-effort', '--effort', '--sandbox', '--cwd', '--conversation', '--session-id', '--timeout', '--max-chars']);
   const o = { profile: 'default', reasoningEffort: '', sandbox: 'workspace-write', cwd: process.cwd(), timeout: 600, maxChars: 4000, input: '-' };
   for (let i=0; i<argv.length; i++) { const a=argv[i];
+    if (a === '--help' || a === '-h') { console.log(SINGLE_USAGE); return; }
+    if (valueOptions.has(a) && i + 1 >= argv.length) throw new Error(`${a} requires a value.`);
     if (a.startsWith('--model=')) o.model=normalizeModel(a.slice('--model='.length)); else if (a === '--model') { if (!argv[i + 1] || argv[i + 1].startsWith('-')) throw new Error('--model requires a model identifier.'); o.model=argv[++i]; } else if (a === '--profile') o.profile=argv[++i]; else if (a === '--reasoning-effort' || a === '--effort') o.reasoningEffort=argv[++i]; else if (a === '--sandbox') o.sandbox=argv[++i]; else if (a === '--cwd') o.cwd=resolve(argv[++i]);
     else if (a === '--conversation') o.conversation=argv[++i]; else if (a === '--session-id') o.sessionId=argv[++i]; else if (a === '--resume') o.resume=true;
     else if (a === '--skip-git-repo-check') o.skip=true; else if (a === '--timeout') o.timeout=Number(argv[++i]); else if (a === '--max-chars') o.maxChars=Number(argv[++i]);
     else if (a === '-' || !a.startsWith('-')) o.input=a; else throw new Error(`Unknown option: ${a}`);
   }
-  const ag=resolveAgContext(o.conversation), prompt=readInput(o.input);
   if (o.model !== undefined) normalizeModel(o.model);
+  const ag=resolveAgContext(o.conversation), prompt=readInput(o.input);
   if (o.resume || o.sessionId) {
     let state; try { state=JSON.parse(readFileSync(STATE_FILE,'utf8')); } catch { state={}; }
     const tasks=Array.isArray(state) ? state : state.tasks || [];
@@ -1102,7 +1116,9 @@ async function handleSingle(argv) {
   process.exitCode=result.exitCode;
 }
 const sub = process.argv[2];
-if (sub === 'single') {
+if (sub === '--help' || sub === '-h') {
+  console.log('Usage: codex-dispatch.mjs <single|swarm> ...');
+} else if (sub === 'single') {
   handleSingle(process.argv.slice(3)).catch((e) => { console.error(e.message || e); process.exitCode = 1; });
 } else if (sub === 'swarm') {
   handleSwarm(process.argv.slice(3)).catch((e) => { console.error(e.message || e); process.exit(1); });
