@@ -67,7 +67,7 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
 
 ## Workers Hub
 
-Workers Hub 是 Antigravity 的可选只读面板，汇总当前对话的状态。面板会在信息可用时显示协调器详情，并集中展示 Codex 配额、DSH 余额及两个引擎的 Swarm 活动与留言板消息。安装脚本默认包含该插件。要使用它，在 **Customizations → Installed** 中启用 **Workers Hub**，然后打开面板。
+Workers Hub 是 Antigravity 的可选融合面板，以与 Codex Worker、DSH Worker 一致的界面格式汇总当前对话状态：集中展示 Codex 配额进度条、DSH Token/费用与余额、可折叠的双引擎模型/档位控制、统一的 Coordinator → Workers 曲线图及去重后的共享留言板。安装脚本默认包含该插件。要使用它，在 **Customizations → Installed** 中启用 **Workers Hub**，然后打开面板。
 
 ## 初步基准测试结果
 

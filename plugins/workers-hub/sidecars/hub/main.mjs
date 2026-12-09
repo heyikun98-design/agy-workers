@@ -46,11 +46,11 @@ function errorMessage(error) {
 
 function publicBackendStatus(name, status) {
   if (!status.available) return status;
-  const { swarm, displayState, runningCount, displayedAgents, boardPosts } = status;
+  const { prefs, swarm, displayState, runningCount, displayedAgents, delegationFlow, boardPosts, allBoardPosts } = status;
   const details = name === 'codex'
-    ? { quota: status.quota, planType: status.planType }
-    : { summary: status.summary, balance: status.balance, authMode: status.authMode };
-  return { available: true, ...details, swarm, displayState, runningCount, displayedAgents, boardPosts };
+    ? { quota: status.quota, planType: status.planType, profiles: status.profiles, models: status.models }
+    : { summary: status.summary, balance: status.balance, authMode: status.authMode, tiers: status.tiers };
+  return { available: true, ...details, prefs, swarm, displayState, runningCount, displayedAgents, delegationFlow, boardPosts, allBoardPosts };
 }
 
 function boardTime(post) {
@@ -58,23 +58,47 @@ function boardTime(post) {
   return Number.isNaN(time) ? -Infinity : time;
 }
 
+function mergeBoardPosts(codexPosts, dshPosts) {
+  // Stable sorting keeps Codex first when timestamps tie.
+  const posts = [
+    ...(codexPosts ?? []).map(post => ({ ...post, backend: 'codex' })),
+    ...(dshPosts ?? []).map(post => ({ ...post, backend: 'dsh' }))
+  ].sort((a, b) => boardTime(b) - boardTime(a));
+  const seen = new Set();
+  return posts.filter(post => {
+    const key = `${post.fullTime || ''}|${post.author || ''}|${post.body || post.summary || ''}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export async function getStatus(query = {}, options = {}) {
   const results = await Promise.allSettled(BACKENDS.map(name => readBackendStatus(name, query, options)));
   const [codex, dsh] = results.map(result => result.status === 'fulfilled'
     ? result.value
     : { available: false, error: errorMessage(result.reason) });
-  const board = [
-    ...(codex.boardPosts ?? []).map(post => ({ ...post, backend: 'codex' })),
-    ...(dsh.boardPosts ?? []).map(post => ({ ...post, backend: 'dsh' }))
-  ].sort((a, b) => boardTime(b) - boardTime(a)).slice(0, 20);
-
   return {
     updatedAt: new Date().toISOString(),
     conversationId: String(query.conversationId || ''),
     coordinator: codex.coordinator || dsh.coordinator || null,
     backends: { codex: publicBackendStatus('codex', codex), dsh: publicBackendStatus('dsh', dsh) },
-    board
+    board: mergeBoardPosts(codex.boardPosts, dsh.boardPosts).slice(0, 20),
+    allBoardPosts: mergeBoardPosts(codex.allBoardPosts ?? codex.boardPosts, dsh.allBoardPosts ?? dsh.boardPosts)
   };
+}
+
+export async function updatePrefs(body = {}, options = {}) {
+  const { backend, ...patch } = body ?? {};
+  if (!BACKENDS.includes(backend)) return { error: 'Invalid backend' };
+
+  const mod = await loadBackend(backend, options);
+  if (mod.available === false || typeof mod.updatePrefs !== 'function') {
+    return { error: mod.error || 'backend unavailable' };
+  }
+  const result = await mod.updatePrefs(patch, options[backend]);
+  if (result?.error || !result?.ok) return { error: result?.error || 'Failed to update preferences' };
+  return { ...result, backend };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -87,8 +111,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const { conversationId, workspaces } = query;
       return await getStatus({ conversationId, workspaces });
     } catch (error) {
-      return { error: errorMessage(error), backends: {}, board: [] };
+      return { error: errorMessage(error), backends: {}, board: [], allBoardPosts: [] };
     }
   }, 'GET');
+  app.api('/api/prefs', async (body = {}) => updatePrefs(body), 'POST');
   app.run();
 }

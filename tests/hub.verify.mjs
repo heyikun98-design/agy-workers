@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { getStatus, loadBackend } from '../plugins/workers-hub/sidecars/hub/main.mjs';
+import { getStatus, loadBackend, updatePrefs } from '../plugins/workers-hub/sidecars/hub/main.mjs';
 
 const query = { conversationId: 'hub-test', workspaces: JSON.stringify(['/example/workspace']) };
 const codexCoordinator = { id: 'codex-model', name: 'Codex Model', effort: 'High' };
@@ -18,26 +18,39 @@ const posts = Array.from({ length: 24 }, (_, id) => {
   const fullTime = id % 2 === 0
     ? `2026-12-09 00:00:${seconds}`
     : `2026-12-09T01:00:${seconds}+01:00`;
-  return { id, fullTime, body: `Post ${id}` };
+  return { id, fullTime, author: 'coordinator', body: `Post ${id}` };
 });
+const sharedPost = posts.at(-1);
+const archivedPost = { fullTime: '2026-12-08 23:59:00', author: 'coordinator', summary: 'Archived post' };
+const codexBoardPosts = [sharedPost, ...posts.filter(post => post.id % 2 === 0)];
+const dshBoardPosts = posts.filter(post => post.id % 2 === 1);
 const codexData = {
   quota: [{ bucket: '5h', remaining: 75 }],
   planType: 'pro',
+  prefs: { profile: 'sol' },
+  profiles: [{ id: 'sol', model: 'codex-model', available: true }],
+  models: [{ slug: 'codex-model', displayName: 'Codex Model' }],
   swarm: { id: 'codex-swarm', goal: 'Codex checks' },
   displayState: 'active',
   runningCount: 1,
   displayedAgents: [{ id: 'codex-agent', profile: 'sol', status: 'running' }],
-  boardPosts: posts.filter(post => post.id % 2 === 0)
+  delegationFlow: [{ id: 'codex-agent', from: 'coordinator', status: 'running' }],
+  boardPosts: codexBoardPosts,
+  allBoardPosts: [archivedPost, ...codexBoardPosts]
 };
 const dshData = {
   summary: { totalTokens: 120, cacheHitRate: 30 },
   balance: { available: true, currency: 'CNY', total: 10 },
   authMode: 'API Key',
+  prefs: { tier: 'flash' },
+  tiers: [{ id: 'flash', efforts: ['low', 'high', 'max'] }],
   swarm: { id: 'dsh-swarm', goal: 'DSH checks' },
   displayState: 'last',
   runningCount: 0,
   displayedAgents: [{ id: 'dsh-agent', tier: 'flash', status: 'ok' }],
-  boardPosts: posts.filter(post => post.id % 2 === 1)
+  delegationFlow: [{ id: 'dsh-agent', from: 'coordinator', status: 'ok' }],
+  boardPosts: dshBoardPosts,
+  allBoardPosts: [...dshBoardPosts, { ...archivedPost }]
 };
 const dshStatus = { ...dshData, coordinator: dshCoordinator };
 const dshModule = statusModule(dshStatus);
@@ -53,7 +66,7 @@ const merged = await getStatus(query, {
       assert.equal(actualQuery, query);
       assert.equal(options, codexOptions);
       await dshStarted;
-      return { ...codexData, coordinator: null, prefs: { profile: 'sol' } };
+      return { ...codexData, coordinator: null };
     }
   },
   dshModule: {
@@ -70,14 +83,24 @@ assert.equal(merged.updatedAt, new Date(merged.updatedAt).toISOString());
 assert.equal(merged.coordinator, dshCoordinator);
 assert.deepEqual(merged.backends, { codex: { available: true, ...codexData }, dsh: availableDsh });
 for (const [name, fixture] of Object.entries({ codex: codexData, dsh: dshData })) {
-  for (const field of ['swarm', 'displayedAgents', 'boardPosts']) {
+  for (const field of ['swarm', 'displayedAgents', 'delegationFlow', 'boardPosts', 'allBoardPosts']) {
     assert.equal(merged.backends[name][field], fixture[field]);
   }
 }
-assert.deepEqual(merged.board, posts.slice(4).reverse().map(post => ({
+const expectedPosts = posts.toReversed().map(post => ({
   ...post,
-  backend: post.id % 2 === 0 ? 'codex' : 'dsh'
-})));
+  backend: post === sharedPost || post.id % 2 === 0 ? 'codex' : 'dsh'
+}));
+assert.deepEqual(merged.board, expectedPosts.slice(0, 20));
+assert.deepEqual(merged.allBoardPosts, [...expectedPosts, { ...archivedPost, backend: 'codex' }]);
+
+const withLegacyBoard = await getStatus(query, {
+  codexModule: statusModule({ boardPosts: [sharedPost], allBoardPosts: [] }),
+  dshModule: statusModule({ boardPosts: [sharedPost] })
+});
+assert.deepEqual(withLegacyBoard.board, [{ ...sharedPost, backend: 'codex' }]);
+assert.deepEqual(withLegacyBoard.allBoardPosts, [{ ...sharedPost, backend: 'dsh' }]);
+
 const preferred = await getStatus(query, {
   codexModule: statusModule({ ...codexData, coordinator: codexCoordinator }),
   dshModule
@@ -106,6 +129,40 @@ assert.ok(elapsed >= timeoutMs - 5 && elapsed < timeoutMs + 500, `timed out in $
 assert.deepEqual(timedOut.backends.codex, { available: false, error: `timed out after ${timeoutMs}ms` });
 assert.deepEqual(timedOut.backends.dsh, availableDsh);
 
+const prefsOptions = {
+  codex: codexOptions,
+  dsh: dshOptions,
+  codexModule: {
+    async updatePrefs(patch, options) {
+      assert.deepEqual(patch, { profile: 'sol' });
+      assert.equal(options, codexOptions);
+      return { ok: true, prefs: codexData.prefs, profiles: codexData.profiles, models: codexData.models };
+    }
+  },
+  dshModule: {
+    updatePrefs(patch, options) {
+      assert.deepEqual(patch, { tier: 'flash' });
+      assert.equal(options, dshOptions);
+      return { ok: true, prefs: dshData.prefs, tiers: dshData.tiers };
+    }
+  }
+};
+assert.deepEqual(await updatePrefs({ backend: 'codex', profile: 'sol' }, prefsOptions), {
+  backend: 'codex', ok: true, prefs: codexData.prefs, profiles: codexData.profiles, models: codexData.models
+});
+assert.deepEqual(await updatePrefs({ backend: 'dsh', tier: 'flash' }, prefsOptions), {
+  backend: 'dsh', ok: true, prefs: dshData.prefs, tiers: dshData.tiers
+});
+assert.deepEqual(await updatePrefs({ backend: 'other' }), { error: 'Invalid backend' });
+assert.deepEqual(await updatePrefs(), { error: 'Invalid backend' });
+assert.deepEqual(await updatePrefs({ backend: 'dsh' }, { dshModule }), { error: 'backend unavailable' });
+assert.deepEqual(await updatePrefs({ backend: 'codex' }, {
+  codexModule: { updatePrefs: () => ({ error: 'Invalid profile' }) }
+}), { error: 'Invalid profile' });
+assert.deepEqual(await updatePrefs({ backend: 'dsh' }, {
+  dshModule: { updatePrefs: () => ({ ok: false }) }
+}), { error: 'Failed to update preferences' });
+
 const tmp = mkdtempSync(join(os.tmpdir(), 'workers-hub-'));
 const originalHomedir = os.homedir;
 const overrideKeys = ['AGY_WORKERS_HUB_CODEX_SIDECAR', 'AGY_WORKERS_HUB_DSH_SIDECAR'];
@@ -126,6 +183,7 @@ try {
   assert.deepEqual(missing.backends.codex, { available: false, error: 'not installed' });
   assert.deepEqual(missing.backends.dsh, availableDsh);
   assert.equal(missing.coordinator, dshCoordinator);
+  assert.deepEqual(await detachedHub.updatePrefs({ backend: 'codex' }), { error: 'not installed' });
 
   const installedEntry = join(fakeHome, '.gemini', 'config', 'plugins', 'codex-worker', 'sidecars', 'codex', 'main.mjs');
   mkdirSync(dirname(installedEntry), { recursive: true });
@@ -145,17 +203,35 @@ try {
   const dshHome = join(tmp, 'dsh-home');
   mkdirSync(codexHome);
   mkdirSync(dshHome);
-  const real = await getStatus(query, {
+  const realOptions = {
     codex: { codexHome, appDataDirs: [] },
     dsh: { dshHome, appDataDirs: [], apiKey: '' }
-  });
+  };
+  const codexPrefs = await updatePrefs({ backend: 'codex', profile: 'sol', reasoningEffort: 'high' }, realOptions);
+  const dshPrefs = await updatePrefs({ backend: 'dsh', tier: 'flash', effort: 'low' }, realOptions);
+  assert.equal(codexPrefs.ok, true, codexPrefs.error);
+  assert.equal(codexPrefs.backend, 'codex');
+  assert.equal(codexPrefs.prefs.profile, 'sol');
+  assert.equal(codexPrefs.prefs.reasoningEffort, 'high');
+  assert.equal(dshPrefs.ok, true, dshPrefs.error);
+  assert.equal(dshPrefs.backend, 'dsh');
+  assert.equal(dshPrefs.prefs.tier, 'flash');
+  assert.equal(dshPrefs.prefs.effort, 'low');
+
+  const real = await getStatus(query, realOptions);
   assert.equal(real.backends.codex.available, true, real.backends.codex.error);
   assert.equal(real.backends.dsh.available, true, real.backends.dsh.error);
+  assert.deepEqual(real.backends.codex.prefs, codexPrefs.prefs);
+  assert.deepEqual(real.backends.codex.profiles, codexPrefs.profiles);
+  assert.deepEqual(real.backends.codex.models, codexPrefs.models);
+  assert.deepEqual(real.backends.dsh.prefs, dshPrefs.prefs);
+  assert.deepEqual(real.backends.dsh.tiers, dshPrefs.tiers);
   assert.deepEqual(real.backends.codex.quota, []);
   assert.equal(real.backends.dsh.authMode, 'Desktop');
   assert.equal(real.backends.dsh.balance, null);
   assert.equal(real.coordinator, null);
   assert.deepEqual(real.board, []);
+  assert.deepEqual(real.allBoardPosts, []);
 } finally {
   os.homedir = originalHomedir;
   syncBuiltinESMExports();
@@ -167,4 +243,4 @@ try {
   rmSync(tmp, { recursive: true, force: true });
 }
 
-console.log('[PASS] Workers Hub status, backend resolution, failure isolation, and real sibling imports');
+console.log('[PASS] Workers Hub status, board deduplication, preference routing, failure isolation, and real sibling imports');

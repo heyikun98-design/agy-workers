@@ -1,170 +1,484 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Workers Hub</title>
 <script src="/preload.js"></script>
 <style>
-  :root { color-scheme: dark; --fg: var(--foreground, #e3e3e3); --dim: var(--muted-foreground, #9aa0a6); --line: color-mix(in srgb, var(--fg) 12%, transparent); --surface: color-mix(in srgb, var(--fg) 5%, transparent); --green: #34b985; --red: #e27670; --warn: #d9a83f; --violet: #b191e5; }
+  :root { --fg: var(--foreground, #e3e3e3); --dim: var(--muted-foreground, #9aa0a6); --line: color-mix(in srgb, var(--fg) 12%, transparent); --surface: color-mix(in srgb, var(--fg) 5%, transparent); --green: #34b985; --red: #e27670; --warn: #d9a83f; --sol: #ad82df; --pro: #b788e4; }
   * { box-sizing: border-box; }
-  body { margin: 0; color: var(--fg); background: var(--background, #202124); font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  body { margin: 0; color: var(--fg); font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
   main { padding: 12px 14px 18px; }
-  section + section { margin-top: 16px; }
-  h1, h2, h3, p { margin: 0; }
-  h1 { font-size: 13.5px; margin-bottom: 12px; }
-  h2 { margin-bottom: 7px; color: var(--dim); font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
-  h3 { font-size: 12px; font-weight: 600; }
-  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-  .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .badge, .pill { display: inline-block; padding: 1px 5px; border-radius: 4px; font-size: 10px; white-space: nowrap; }
-  .badge { color: var(--dim); background: var(--surface); }
-  .badge.codex { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
-  .badge.dsh { color: var(--violet); background: color-mix(in srgb, var(--violet) 12%, transparent); }
-  .pill { max-width: min(150px, 100%); color: var(--dim); background: var(--surface); }
-  #quota { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); gap: 6px; }
-  .quota-chip { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); overflow-wrap: anywhere; }
-  .quota-chip.unavailable, .quota-chip.unavailable .badge { color: var(--dim); background: color-mix(in srgb, var(--dim) 10%, transparent); }
-  .quota-item { display: grid; gap: 5px; grid-template-columns: auto 1fr; margin-top: 4px; }
-  .quota-item > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
-  .quota-label, .muted { color: var(--dim); font-size: 11px; }
-  .coordinator { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); overflow-wrap: anywhere; }
-  .coordinator .session { margin-left: auto; font: 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .branches { margin-left: 9px; padding-left: 9px; border-left: 1px solid var(--line); }
-  .group { padding-top: 8px; }
-  .group-head { padding: 2px 0 4px; }
-  .count { margin-left: auto; }
-  .workers { margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--line); }
-  .worker + .worker, .post + .post { border-top: 1px solid var(--line); }
-  .worker-head, .post-head { padding: 6px 4px; }
-  .worker-head .name, .post-head .name { font-weight: 600; }
-  .metrics { margin-top: 2px; color: var(--dim); font-size: 10.5px; font-variant-numeric: tabular-nums; }
-  .status.running { color: var(--green); }
-  .status.waiting { color: var(--warn); }
-  .status.failed { color: var(--red); }
-  summary { cursor: pointer; list-style: none; border-radius: 5px; }
-  summary::-webkit-details-marker { display: none; }
-  summary:hover { background: var(--surface); }
-  summary:focus-visible { outline: 1px solid var(--dim); outline-offset: 1px; }
-  summary > .row:first-child::after { content: ''; width: 5px; height: 5px; margin: 0 3px 0 auto; border: solid var(--dim); border-width: 1px 1px 0 0; transform: rotate(45deg); }
-  details[open] > summary > .row:first-child::after { transform: rotate(135deg); }
-  .detail, .post-preview { color: var(--dim); font-size: 11.5px; overflow-wrap: anywhere; }
-  .detail { padding: 0 4px 7px; white-space: pre-wrap; }
-  .detail p + p { margin-top: 5px; }
-  .post-preview { margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  details[open] > summary .post-preview { display: none; }
-  .post-time { margin-left: auto; font-variant-numeric: tabular-nums; }
-  .post-head .row::after { margin-left: 2px; }
-  .empty { padding: 5px 0; color: var(--dim); font-size: 11.5px; }
-  #error { margin-top: 8px; color: var(--red); overflow-wrap: anywhere; }
+  .top, .title, .row, .sec-h, .board-controls, .post-head { display: flex; align-items: center; }
+  .top { justify-content: space-between; gap: 8px; margin-bottom: 13px; }
+  .title { gap: 7px; font-weight: 600; font-size: 13.5px; }
+  .brand { width: 16px; height: 16px; flex: none; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--red); }
+  .dot.active { background: var(--engine, var(--green)); animation: pulse 1.5s infinite; }
+  .dot.done { background: color-mix(in srgb, var(--dim) 55%, transparent); }
+  .dot.waiting { background: var(--warn); }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .4; } }
+  button { font: inherit; color: var(--dim); cursor: pointer; background: transparent; border: 0; padding: 2px 4px; }
+  button:hover, button[aria-pressed="true"] { color: var(--fg); }
+  button:focus-visible, .post:focus-visible, .agent:focus-visible { outline: 1px solid var(--dim); outline-offset: 2px; }
+  .sec { margin-top: 16px; }
+  .sec-h { justify-content: space-between; gap: 8px; color: var(--dim); font-size: 10px; font-weight: 600; letter-spacing: .06em; }
+  .quota-item { padding: 7px 0; }
+  .quota-item + .quota-item { border-top: 1px solid var(--line); }
+  .quota-label { justify-content: space-between; gap: 8px; }
+  .quota-name { color: var(--dim); font-size: 11px; min-width: 22px; } .quota-value { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; } .quota-reset { margin-left: auto; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .bar-bg { height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--dim) 18%, transparent); overflow: hidden; margin-top: 6px; }
+  .bar-fg { height: 100%; border-radius: 999px; background: var(--green); transition: width .25s ease; }
+  .bar-fg.warn { background: var(--warn); } .bar-fg.low { background: var(--red); }
+  .swarm { border-left: 2px solid color-mix(in srgb, var(--dim) 45%, transparent); padding-left: 9px; margin-top: 15px; }
+  .swarm.split .swarm-line { display: flex; align-items: baseline; gap: 6px; }
+  .swarm-line + .swarm-line { margin-top: 5px; }
+  .swarm-title { font-weight: 600; } .swarm-goal { color: var(--dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .swarm.split .swarm-title { min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .agent { position: relative; padding: 8px 6px; border-bottom: 1px solid var(--line); cursor: pointer; overflow: hidden; transition: background .15s; }
+  .agent:last-child { border-bottom-color: transparent; }
+  .agent:hover { background: var(--surface); border-radius: 6px; }
+  .agent.selected { background: color-mix(in srgb, var(--engine) 8%, transparent); border-radius: 6px; }
+  .agent.running::after { content: ''; position: absolute; bottom: 0; left: 0; width: 32%; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--engine) 75%, transparent), transparent); animation: sweep 2.8s linear infinite; }
+  @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(320%); } }
+  .agent.dsh.running::after { animation-duration: 2.6s; }
+  .activity { margin: 3px 0 0 13px; color: var(--dim); font-size: 11.5px; line-height: 1.42; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .flow { position: relative; display: flex; flex-direction: column; align-items: center; margin: 10px 0 2px; color: var(--dim); font-size: 10.5px; overflow: hidden; } .flow[hidden] { display: none; }
+  .flow-body { position: relative; z-index: 1; width: 100%; display: flex; flex-direction: column; align-items: center; }
+  .root-wrap { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .root-node { display: inline-flex; align-items: center; gap: 6px; padding: 3px 11px 3px 8px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); }
+  .root-meta { font-size: 10.5px; color: var(--dim); letter-spacing: .01em; }
+  .flow-root { color: var(--fg); font-size: 11.5px; font-weight: 600; letter-spacing: -.01em; }
+  .flow-mark { width: 8px; height: 8px; border: 1.5px solid var(--dim); border-radius: 50%; flex: none; } .flow-mark.live { border-color: var(--engine); box-shadow: 0 0 0 3px color-mix(in srgb, var(--engine) 16%, transparent); }
+  .flow-nodes-wrap { position: relative; z-index: 1; width: 100%; container-type: inline-size; overflow-x: auto; scrollbar-width: none; margin-top: 26px; padding: 1px 0; } .flow-nodes-wrap::-webkit-scrollbar { display: none; }
+  .flow-nodes { display: flex; align-items: center; justify-content: center; gap: 6px; width: max-content; min-width: 100%; }
+  .flow-node { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 160px; max-width: clamp(84px, calc((100cqi - (var(--n, 1) - 1) * 6px - 2px) / var(--n, 1)), 180px); padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); font-size: 11px; font-weight: 500; letter-spacing: -.01em; white-space: nowrap; transition: border-color .15s, background .15s; }
+  .flow-node:only-child { max-width: min(260px, 100cqi); }
+  .flow-node-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .flow-node:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+  .flow-node.running { border-color: color-mix(in srgb, var(--engine) 36%, transparent); background: color-mix(in srgb, var(--engine) 7%, transparent); }
+  .flow-node[aria-pressed="true"] { border-color: var(--engine); background: color-mix(in srgb, var(--engine) 12%, transparent); }
+  .flow-node .dot { width: 5.5px; height: 5.5px; }
+  .filter-chip { border-radius: 5px; color: var(--engine, var(--dim)); background: var(--surface); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #agents.agent-list { margin-top: 10px; border-top: 1px solid var(--line); }
+  svg.graph { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; z-index: 0; }
+  .graph .edge { fill: none; stroke: color-mix(in srgb, var(--dim) 28%, transparent); stroke-width: 1.1; }
+  .graph .edge.selected { stroke: color-mix(in srgb, var(--engine) 55%, transparent); stroke-width: 1.25; }
+  .graph .edge.live { stroke: color-mix(in srgb, var(--engine) 55%, transparent); stroke-width: 1.2; stroke-dasharray: 3 4; animation: edge-flow 1.15s linear infinite; }
+  .graph .spark { fill: var(--engine); }
+  @keyframes edge-flow { to { stroke-dashoffset: -7; } }
+  .model-heading { display: flex; align-items: center; gap: 6px; min-width: 0; } .model-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; letter-spacing: 0; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+  .row { gap: 6px; min-width: 0; } .name { flex: 0 1 auto; min-width: 0; font-size: 12px; font-weight: 500; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill { flex: 0 0 auto; font-size: 10px; padding: 1px 5px; border-radius: 4px; color: var(--dim); background: var(--surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: min(120px, 34%); }
+  .pill.pro { color: var(--pro); background: color-mix(in srgb, var(--pro) 12%, transparent); }
+  .pill.sol { color: var(--sol); background: color-mix(in srgb, var(--sol) 12%, transparent); }
+  .agent .state-badge { flex: none; margin-left: auto; background: none; padding: 0; font-size: 10.5px; }
+  .agent .state-badge.status-working { color: var(--engine); } .agent .state-badge.status-waiting { color: var(--warn); } .agent .state-badge.status-blocked, .agent .state-badge.status-fail { color: var(--red); } .agent .state-badge.status-done { color: var(--dim); }
+  .meta { margin: 3px 0 0 13px; display: flex; gap: 5px; flex-wrap: wrap; color: var(--dim); opacity: .82; font-size: 10.5px; line-height: 1.4; font-variant-numeric: tabular-nums; } .meta-sep { opacity: .45; } .meta-status { margin-left: auto; }
+  .board-controls { min-width: 0; gap: 6px; font-weight: 400; letter-spacing: 0; } .segments { display: flex; padding: 2px; border-radius: 5px; background: var(--surface); } .segments button { padding: 2px 6px; font-size: 10.5px; border-radius: 3px; } .segments button[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+  .model-row { display: flex; align-items: center; gap: 7px; margin-top: 7px; } .model-label { width: 38px; flex: none; color: var(--dim); font-size: 10.5px; }
+  .model-select { min-width: 0; max-width: 100%; flex: 1; padding: 3px 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--background, #202124); color: var(--fg); font: inherit; font-size: 10.5px; }
+  .model-select:focus-visible { outline: 1px solid var(--dim); outline-offset: 2px; }
+  .model-row .segments { flex-wrap: wrap; } .segments button:disabled { opacity: .35; cursor: not-allowed; }
+  .model-status { margin-top: 7px; color: var(--dim); font-size: 10.5px; overflow-wrap: anywhere; } .model-status button { color: var(--fg); text-decoration: underline; font-size: 10.5px; } .model-error { color: var(--red); font-size: 10.5px; margin-top: 4px; }
+  .timeline { margin: 9px 0 0 2px; border-left: 1px solid var(--line); }
+  .post { position: relative; padding: 0 2px 13px 14px; min-width: 0; } .post:last-child { padding-bottom: 0; }
+  .post::before { content: ''; position: absolute; left: -3px; top: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--dim); }
+  .post.report::before { background: var(--engine, var(--green)); } .post.expandable { cursor: pointer; } .post.expandable:hover { background: var(--surface); }
+  .post-head { overflow-wrap: anywhere; justify-content: space-between; gap: 8px; font-weight: 500; } .post-time { color: var(--dim); font-weight: 400; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .post-body { margin-top: 3px; color: var(--dim); font-size: 11.5px; line-height: 1.52; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .post-body.summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+  .empty { color: var(--dim); font-size: 12px; padding: 8px 0; }
+  .hint { margin-top: 16px; padding-top: 9px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--dim); font-size: 10.5px; }
+  .legend, .commands, .legend-item { display: flex; align-items: center; gap: 5px; } .legend, .commands { gap: 9px; }
+  .legend .dot { width: 6px; height: 6px; } .legend .working { background: var(--green); }
+  .copy { padding: 3px 5px; border-radius: 4px; background: var(--surface); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; transition: background .2s, color .2s; } .copy.copied { color: var(--green); background: color-mix(in srgb, var(--green) 15%, transparent); }
+  .state-badge { padding: 2px 5px; border-radius: 4px; background: var(--surface); color: var(--dim); font-size: 10px; font-weight: 400; white-space: nowrap; }
+  .refresh { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 5px; } .refresh:hover { background: var(--surface); } .refresh svg { width: 14px; height: 14px; transition: transform .25s; } .refresh.spin svg { transform: rotate(90deg); }
+  .post-right { flex: none; display: flex; align-items: center; gap: 5px; } .chevron { width: 11px; height: 11px; color: var(--dim); opacity: .65; transition: transform .2s; } .post[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+  .codex { --engine: var(--green); } .dsh { --engine: var(--pro); }
+  .engine-badge { flex: none; padding: 1px 4px; border-radius: 4px; font-size: 10px; color: var(--engine); background: color-mix(in srgb, var(--engine) 10%, transparent); }
+  .divided { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; margin-top: 5px; }
+  .metric { min-width: 0; padding: 0 10px; }
+  .metric:first-child { padding-left: 0; border-right: 1px solid var(--line); }
+  .metric-label { font-size: 10.5px; color: var(--dim); }
+  .metric-value { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .model-block { min-width: 0; margin-inline: 0; padding-inline: 0; padding-bottom: 0; border: 0; }
+  .model-block.divided { border-top: 1px solid var(--line); }
+  .codex .model-status.locked { color: var(--sol); }
+  .dsh .model-status.locked { color: var(--pro); }
+  .model-select:disabled { opacity: .35; }
+  .empty { overflow-wrap: anywhere; }
+  #agentState { flex: none; }
+  #error { color: var(--red); }
 </style>
 </head>
 <body>
 <main>
-  <h1>Workers Hub</h1>
-  <section aria-labelledby="quota-label">
-    <h2 id="quota-label">Quota</h2>
-    <div id="quota"><p class="empty">Loading…</p></div>
-    <p id="error" role="status" hidden></p>
-  </section>
-  <section aria-labelledby="workers-label">
-    <h2 id="workers-label">Workers</h2>
-    <div id="tree"></div>
-  </section>
-  <section aria-labelledby="board-label">
-    <h2 id="board-label">Board</h2>
-    <div id="board"></div>
-  </section>
+  <div class="top"><div class="title"><img src="/logo.svg" class="brand" alt=""><span id="dot" class="dot done"></span><span>Workers Hub</span><span id="agentState" class="state-badge">idle</span></div><button id="refresh" class="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.4-3"/></svg></button></div>
+  <div class="sec" style="margin-top:0">
+    <div class="sec-h"><span>QUOTA</span><span id="planType" class="state-badge" hidden></span></div>
+    <div id="quota"><div class="empty">Loading…</div></div>
+    <div class="divided">
+      <div class="sec-h"><span>DSH</span><span id="auth" class="pill" hidden></span></div>
+      <div id="dshStats"><div class="empty">Loading…</div></div>
+    </div>
+    <div id="error" class="empty" role="status" hidden></div>
+  </div>
+  <div class="sec">
+    <div class="sec-h"><span class="model-heading">MODEL <span id="modelSummary" class="model-summary">Codex: Auto · DSH: Auto</span></span><button id="modelToggle" aria-expanded="false" aria-controls="modelBody" aria-label="展开 Model">+</button></div>
+    <div id="modelBody" hidden>
+      <fieldset id="codexModel" class="model-block codex" aria-label="Codex" disabled>
+        <div class="sec-h">Codex</div>
+        <div class="model-row"><label class="model-label" for="codexModelSelect">Model</label><select id="codexModelSelect" class="model-select"></select></div>
+        <div class="model-row"><span class="model-label">Effort</span><div id="codexEfforts" class="segments" role="group" aria-label="Codex Effort"></div></div>
+        <div id="codexModelStatus" class="model-status"></div>
+        <div id="codexModelError" class="model-error" role="alert" hidden></div>
+      </fieldset>
+      <fieldset id="dshModel" class="model-block dsh divided" aria-label="DSH" disabled>
+        <div class="sec-h">DSH</div>
+        <div class="model-row"><span class="model-label">Tier</span><div id="dshTiers" class="segments" role="group" aria-label="DSH Tier"></div></div>
+        <div class="model-row"><span class="model-label">Effort</span><div id="dshEfforts" class="segments" role="group" aria-label="DSH Effort"></div></div>
+        <div id="dshModelStatus" class="model-status"></div>
+        <div id="dshModelError" class="model-error" role="alert" hidden></div>
+      </fieldset>
+    </div>
+  </div>
+  <div id="swarmBanner" class="swarm" hidden></div>
+  <div class="sec">
+    <div class="sec-h"><span>AGENTS</span></div>
+    <div id="flow" class="flow" hidden>
+      <svg id="graph" class="graph" aria-hidden="true"></svg>
+      <div class="flow-body">
+        <div id="flowRoot" class="root-wrap"></div>
+        <div id="flowNodesWrap" class="flow-nodes-wrap"><div id="flowNodes" class="flow-nodes"></div></div>
+      </div>
+    </div>
+    <div id="agents"><div class="empty">Loading…</div></div>
+  </div>
+  <div class="sec" id="boardSec" hidden><div class="sec-h"><span>BOARD</span><div class="board-controls"><button id="agentFilter" class="filter-chip" hidden aria-label="清除 Agent 筛选"></button><span id="boardCount"></span><div class="segments"><button id="filterAll" aria-pressed="true">All</button><button id="filterReports" aria-pressed="false">Reports</button></div></div></div><div id="board" class="timeline"></div></div>
+  <div class="hint"><div class="legend"><span class="legend-item"><span class="dot working"></span>working</span><span class="legend-item"><span class="dot"></span>idle</span></div><div class="commands"><button class="copy" data-copy="/codex-worker" title="Copy command">/codex-worker</button><button class="copy" data-copy="/dsh-worker" title="Copy command">/dsh-worker</button><button class="copy" data-copy="/swarm" title="Copy command">/swarm</button></div></div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtTok = (n) => !n ? '0' : n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >= 1e3 ? (n/1e3).toFixed(1)+'k' : String(n);
+const ago = (ms) => {
+  if (!ms) return '';
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s/60) + 'm ago';
+  if (s < 86400) return Math.floor(s/3600) + 'h ago';
+  return Math.floor(s/86400) + 'd ago';
+};
+const duration = (n) => { const s = Math.max(0, Math.round(Number(n) || 0)); return s >= 60 ? `${Math.floor(s / 60)}m${s % 60}s` : `${s}s`; };
+
+const norm = (s) => String(s || '').trim().replace(/^@/, '').replace(/(?:…|\.{3})$/, '').replace(/\s+/g, ' ').trim();
+const limit = (s, n = 120) => s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s;
+const topicOf = (s) => String(s || '').trim()
+  .replace(/^(?:目标|任务|Task|Goal|Objective)[:：]\s*/i, '')
+  .replace(/^@[\w-]+[:：]\s*/, '')
+  .split(/。|；|;|\r?\n|\.\s/)[0]
+  .replace(/\*\*|`/g, '').replace(/[。.,，:：]+\s*$/, '').trim();
+const compactBrief = (s, maxUnits = 24) => {
+  const chars = Array.from(s);
+  const units = (ch) => ch.codePointAt(0) > 127 ? 2 : 1;
+  if (chars.reduce((sum, ch) => sum + units(ch), 0) <= maxUnits) return s;
+  let brief = '', width = 0;
+  for (const ch of chars) {
+    if (width + units(ch) > maxUnits - 1) break;
+    brief += ch;
+    width += units(ch);
+  }
+  return brief.replace(/[\s，,、:：\-—/]+$/, '') + '…';
+};
+const textOf = (a) => {
+  const raw = String(a.title || a.name || a.id || '').trim();
+  const short = raw.replace(/^@/, '').trim();
+  const rawActivity = String(a.activityText || '').trim();
+  const candidate = norm(rawActivity);
+  const named = raw.startsWith('@') || /^[\w-]+$/.test(raw);
+  if (named) {
+    const activity = candidate && candidate !== norm(short) && !norm(short).startsWith(candidate) ? limit(candidate, 160) : '';
+    const briefSource = topicOf(a.currentTask || rawActivity || '');
+    const distinct = briefSource && norm(briefSource) !== norm(short);
+    return { name: short, activity, label: compactBrief(distinct ? briefSource : short, 24), tooltip: limit(distinct ? `${short} · ${briefSource}` : short), nameTitle: '' };
+  }
+  const role = raw.match(/\b(Worker\s+\d+)\s*[:：]\s*([^()（）]*)/i);
+  if (role) {
+    const roleName = role[1], roleTopic = topicOf(role[2]);
+    const activity = roleTopic || (candidate && candidate !== norm(short) && !norm(short).startsWith(candidate) ? limit(candidate, 160) : '');
+    return { name: roleName, activity, label: compactBrief(roleTopic || roleName, 24), tooltip: limit(roleTopic ? `${roleName} · ${roleTopic}` : roleName), nameTitle: '' };
+  }
+  const tag = raw.match(/^\[([^\]\n]+)\]\s*(.+)/);
+  if (tag) {
+    const tagName = tag[1].trim(), tagTopic = topicOf(tag[2]);
+    return { name: tagName, activity: tagTopic, label: compactBrief(tagTopic || tagName, 24), tooltip: limit(tagTopic ? `${tagName} · ${tagTopic}` : tagName), nameTitle: '' };
+  }
+  const topic = topicOf(raw);
+  const name = limit(topic || short);
+  const duplicate = [raw, short, topic, name].some(s => norm(s) === candidate || norm(s).startsWith(candidate));
+  const activity = candidate && !duplicate ? limit(candidate, 160) : '';
+  return { name, label: compactBrief(topic || short, 24), activity, nameTitle: name.length > 40 ? name : '', tooltip: limit(name + (activity ? ` · ${activity}` : '')) };
+};
+
 const backends = ['codex', 'dsh'];
-const badge = (backend) => `<span class="badge ${esc(backend)}">${esc(backend)}</span>`;
-const percent = (value) => Number.isFinite(value) ? `${value}%` : '—';
+const backendNames = { codex: 'Codex', dsh: 'DSH' };
+const fmtCost = (value) => {
+  const cost = Number(value) || 0;
+  return cost <= 0 ? '¥0.00' : `≈¥${cost.toFixed(cost < 0.01 ? 4 : 2)}`;
+};
+const tokenDetail = (u) => `in ${fmtTok(u.inputTokens)} · cache ${fmtTok(u.cacheReadTokens)} · out ${fmtTok(u.outputTokens)}`;
 const timestamp = (value) => typeof value === 'number' ? value : Date.parse(value || '');
-const duration = (value) => {
-  const seconds = Math.max(0, Math.round(value));
-  return seconds >= 60 ? `${Math.floor(seconds / 60)}m${seconds % 60}s` : `${seconds}s`;
-};
-const formatTokens = (value) => {
-  if (!Number.isFinite(value)) return '—';
-  if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
-  if (value >= 1e3) return `${(value / 1e3).toFixed(1)}k`;
-  return String(value);
-};
-
-function renderQuota(backend, data) {
-  if (!data?.available) {
-    return `<div class="quota-chip unavailable">${badge(backend)}<div>${esc(data?.error || 'Unavailable')}</div></div>`;
-  }
-  const rows = backend === 'codex'
-    ? ['5h', 'Week'].map(bucket => [bucket, percent(data.quota?.find(item => item.bucket === bucket)?.remaining)])
-    : [['Balance', data.balance?.formatted || '—'], ['Cache hit', percent(data.summary?.cacheHitRate)]];
-  return `<div class="quota-chip">${badge(backend)}${rows.map(([label, value]) =>
-    `<div class="quota-item"><span class="quota-label">${esc(label)}</span><span>${esc(value)}</span></div>`
-  ).join('')}</div>`;
-}
-
-function renderWorker(worker, backend, conversationId, swarmId) {
-  const name = worker.title || worker.name || worker.id || 'Worker';
-  const model = worker.model || worker.profile || worker.tier || backend;
-  const status = worker.status || 'waiting';
-  const statusClass = ['running', 'waiting'].includes(status) ? status : ['blocked', 'fail', 'failed', 'error'].includes(status) ? 'failed' : '';
-  const started = timestamp(worker.startedAt);
-  const elapsed = worker.elapsedSec ?? (timestamp(worker.finishedAt) - started) / 1000;
-  const timer = status === 'running' && Number.isFinite(started)
-    ? `<span class="timer" data-started="${esc(started)}"></span>`
-    : `<span>${esc(Number.isFinite(elapsed) ? duration(elapsed) : '—')}</span>`;
-  const report = worker.lastReport === worker.activityText ? '' : worker.lastReport;
-  const activity = [worker.activityText, report].filter(Boolean).map(text => `<p>${esc(text)}</p>`).join('');
-  const head = `<span class="row">${badge(backend)}<span class="name" title="${esc(name)}">${esc(name)}</span><span class="pill name" title="${esc(model)}">${esc(model)}</span></span>
-    <span class="row metrics"><span class="status ${esc(statusClass)}">${esc(status)}</span>${timer}<span>${esc(formatTokens(worker.usage?.totalTokens))} tok</span></span>`;
-  const key = esc(JSON.stringify([conversationId, backend, swarmId, worker.id || name]));
-  return activity
-    ? `<details class="worker" data-key="${key}"><summary class="worker-head">${head}</summary><div class="detail">${activity}</div></details>`
-    : `<div class="worker"><div class="worker-head">${head}</div></div>`;
-}
-
-function renderGroup(backend, data, conversationId) {
-  const title = data.swarm?.title || data.swarm?.id || 'single runs';
-  const workers = (data.displayedAgents || []).map(worker => renderWorker(worker, backend, conversationId, data.swarm?.id)).join('');
-  return `<div class="group"><div class="row group-head">${badge(backend)}<h3 class="name" title="${esc(title)}">${esc(title)}</h3><span class="muted count">${esc(data.runningCount ?? 0)} running</span></div>
-    <div class="workers">${workers || '<p class="empty">No workers</p>'}</div></div>`;
-}
-
-function renderTree(data, conversationId) {
-  const { coordinator } = data;
-  const model = [coordinator?.name, coordinator?.effort].filter(Boolean).join(' · ');
-  const shortId = conversationId.length > 8 ? `${conversationId.slice(0, 8)}…` : conversationId;
-  const groups = backends.filter(backend => data.backends?.[backend]?.available).map(backend => renderGroup(backend, data.backends[backend], conversationId)).join('');
-  return `<div class="row coordinator"><strong>Coordinator</strong>${model ? `<span class="muted">${esc(model)}</span>` : ''}${shortId ? `<span class="muted session" title="${esc(conversationId)}">${esc(shortId)}</span>` : ''}</div>
-    <div class="branches">${groups || '<p class="empty">No backends available</p>'}</div>`;
-}
-
-function renderPost(post, conversationId, swarmId) {
-  const key = esc(JSON.stringify([conversationId, post.backend, swarmId, post.id]));
-  const author = `@${String(post.author || '').replace(/^@/, '')}`;
-  const head = `<span class="row">${badge(post.backend)}<span class="name" title="${esc(author)}">${esc(author)}</span><time class="muted post-time" title="${esc(post.fullTime)}">${esc(post.time || post.fullTime)}</time></span>
-    <span class="post-preview">${esc(post.summary || post.body)}</span>`;
-  return `<details class="post" data-key="${key}"><summary class="post-head">${head}</summary><div class="detail">${esc(post.body || post.summary)}</div></details>`;
-}
-
-const renderedMarkup = new Map();
-function renderDetails(id, markup) {
-  if (renderedMarkup.get(id) === markup) return;
-  const container = $(id);
-  const openKeys = new Set(Array.from(container.querySelectorAll('details[open]'), item => item.dataset.key));
+const withoutAt = (value) => String(value ?? '').replace(/^@/, '');
+const setText = (id, value) => { $(id).innerHTML = esc(value); };
+const markupByElement = new WeakMap();
+function renderMarkup(id, markup, focusKey) {
+  const element = $(id);
+  if (markupByElement.get(element) === markup) return;
   const active = document.activeElement;
-  const focusedKey = active?.tagName === 'SUMMARY' && container.contains(active) ? active.parentElement.dataset.key : undefined;
-  container.innerHTML = markup;
-  renderedMarkup.set(id, markup);
-  for (const item of container.querySelectorAll('details')) {
-    if (openKeys.has(item.dataset.key)) item.open = true;
-    if (focusedKey && item.dataset.key === focusedKey) item.querySelector('summary').focus({ preventScroll: true });
+  const key = focusKey ? active?.dataset?.[focusKey] : undefined;
+  const restoreFocus = key !== undefined && element.contains(active);
+  element.innerHTML = markup;
+  markupByElement.set(element, markup);
+  if (restoreFocus) {
+    for (const item of element.querySelectorAll(`[data-${focusKey}]`)) {
+      if (item.dataset[focusKey] === key) { item.focus({ preventScroll: true }); break; }
+    }
   }
 }
 
+const defaults = { codex: { profile: 'auto', model: '', reasoningEffort: '' }, dsh: { tier: 'auto', effort: '' } };
+const modelState = {
+  codex: { prefs: defaults.codex, profiles: [], models: [], pending: [], version: 0, saving: false },
+  dsh: { prefs: defaults.dsh, tiers: [], pending: [], version: 0, saving: false }
+};
+const resetButton = '<button data-reset="auto">恢复 Auto</button>';
+const modelPrefs = (backend) => {
+  const { prefs, pending } = modelState[backend];
+  return pending.reduce((merged, patch) => ({ ...merged, ...patch }), prefs);
+};
+const lockedSummary = (label, effort, locked) => locked ? `${label} · ${effort || 'Auto'}` : 'Auto';
+function renderEfforts(id, choices, effort) {
+  renderMarkup(id, choices.map(choice => `<button data-effort="${esc(choice)}" aria-pressed="${esc(choice === effort)}">${esc(choice || 'Auto')}</button>`).join(''), 'effort');
+}
+function renderCodexPrefs() {
+  const { profiles, models } = modelState.codex;
+  const { profile, model, reasoningEffort } = modelPrefs('codex');
+  const profileOptions = ['default', 'luna', 'terra', 'sol'].map(id => {
+    const entry = profiles.find(p => p.id === id);
+    const disabled = !entry || entry.available === false;
+    return `<option value="profile:${esc(id)}"${disabled ? ' disabled' : ''}>${esc(entry?.model ? `${id} · ${entry.model}` : id)}${disabled ? '（不可用）' : ''}</option>`;
+  }).join('');
+  const options = [...models];
+  if (model && !options.some(entry => entry.slug === model)) options.push({ slug: model, displayName: model });
+  const modelOptions = options.map(({ slug, displayName }) => `<option value="model:${esc(slug)}">${esc(!displayName || displayName === slug ? slug : `${displayName} (${slug})`)}</option>`).join('');
+  renderMarkup('codexModelSelect', `<option value="auto">Auto（按任务选档）</option><optgroup label="Profiles">${profileOptions}</optgroup><optgroup label="Models">${modelOptions}</optgroup>`);
+  // An explicit model takes precedence over a profile in legacy preferences.
+  const selection = model ? `model:${model}` : profile !== 'auto' ? `profile:${profile}` : 'auto';
+  if ($('codexModelSelect').value !== selection) $('codexModelSelect').value = selection;
+  renderEfforts('codexEfforts', ['', 'low', 'medium', 'high', 'xhigh', 'max'], reasoningEffort);
+  const locked = profile !== 'auto' || !!model || !!reasoningEffort;
+  const label = model || (profile !== 'auto' ? profile : 'Auto');
+  const entry = profiles.find(p => p.id === profile);
+  const detail = !model && profile !== 'auto' && entry?.model ? `${label} (${entry.model})` : label;
+  $('codexModelStatus').classList.toggle('locked', locked);
+  renderMarkup('codexModelStatus', locked ? `覆盖生效：${esc(detail)} · ${esc(reasoningEffort || '默认')} ${resetButton}` : '自动按任务选档', 'reset');
+  return lockedSummary(label, reasoningEffort, locked);
+}
+function renderDshPrefs() {
+  const { tiers } = modelState.dsh;
+  const { tier, effort } = modelPrefs('dsh');
+  renderMarkup('dshTiers', ['auto', 'flash', 'pro'].map(id => {
+    const entry = tiers.find(t => t.id === id);
+    const disabled = id !== 'auto' && (!entry || entry.available === false);
+    return `<button data-tier="${esc(id)}" aria-pressed="${esc(tier === id)}"${disabled ? ' disabled' : ''} title="${esc(id === 'auto' ? '自动按任务选档' : entry?.model || '不可用')}">${esc(id === 'auto' ? 'Auto' : id)}</button>`;
+  }).join(''), 'tier');
+  renderEfforts('dshEfforts', ['', 'low', 'high', 'max'], effort);
+  const locked = tier !== 'auto' || !!effort;
+  const entry = tiers.find(t => t.id === tier);
+  const detail = entry?.model || (tier === 'auto' ? '自动' : '未知模型');
+  const note = tier === 'pro' && effort === 'low' ? '（pro 实际按 high 执行）' : '';
+  $('dshModelStatus').classList.toggle('locked', locked);
+  renderMarkup('dshModelStatus', locked ? `覆盖生效：${esc(tier)} (${esc(detail)}) · ${esc(effort || '默认')}${note} ${resetButton}` : '自动按任务选档', 'reset');
+  return lockedSummary(tier === 'auto' ? 'Auto' : tier, effort, locked);
+}
+function renderPrefs() {
+  setText('modelSummary', `Codex: ${renderCodexPrefs()} · DSH: ${renderDshPrefs()}`);
+}
+function applyPrefs(backend, data) {
+  if (!data?.prefs) return;
+  const state = modelState[backend];
+  state.prefs = { ...defaults[backend], ...data.prefs };
+  for (const key of backend === 'codex' ? ['profiles', 'models'] : ['tiers']) {
+    if (data[key]) state[key] = data[key];
+  }
+}
+async function submitPrefs(backend, patch) {
+  if ($(`${backend}Model`).disabled) return;
+  const state = modelState[backend];
+  const errorEl = $(`${backend}ModelError`);
+  state.version++;
+  state.pending.push(patch);
+  errorEl.hidden = true;
+  renderPrefs();
+  if (state.saving) return;
+  state.saving = true;
+  while (state.pending.length) {
+    try {
+      const result = await requestJson('/api/prefs', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backend, ...state.pending[0] })
+      });
+      if (result.ok !== true || result.backend !== backend || !result.prefs) throw new Error('Invalid preferences response');
+      applyPrefs(backend, result);
+    } catch (error) {
+      errorEl.innerHTML = esc(`保存失败：${error.message}`);
+      errorEl.hidden = false;
+      try {
+        const status = await requestJson(`/api/status?${statusQuery()}`);
+        applyPrefs(backend, status.backends?.[backend]);
+      } catch {}
+    }
+    state.pending.shift();
+    renderPrefs();
+  }
+  state.saving = false;
+  // Ignore polls that started while a save was still in progress.
+  state.version++;
+}
+$('codexModelSelect').onchange = ({ target: { value } }) => {
+  if (value === 'auto') return submitPrefs('codex', { profile: 'auto', model: '' });
+  if (value.startsWith('profile:')) return submitPrefs('codex', { profile: value.slice('profile:'.length), model: '' });
+  if (value.startsWith('model:')) return submitPrefs('codex', { profile: 'auto', model: value.slice('model:'.length) });
+};
+for (const [backend, effort] of [['codex', 'reasoningEffort'], ['dsh', 'effort']]) {
+  $(`${backend}Efforts`).onclick = ({ target }) => {
+    const button = target.closest('[data-effort]');
+    if (button) return submitPrefs(backend, { [effort]: button.dataset.effort });
+  };
+  $(`${backend}ModelStatus`).onclick = ({ target }) => {
+    if (target.closest('[data-reset]')) return submitPrefs(backend, defaults[backend]);
+  };
+}
+$('dshTiers').onclick = ({ target }) => {
+  const button = target.closest('[data-tier]');
+  if (button && !button.disabled) return submitPrefs('dsh', { tier: button.dataset.tier });
+};
+$('modelToggle').onclick = () => {
+  const open = $('modelBody').hidden;
+  $('modelBody').hidden = !open;
+  $('modelSummary').hidden = open;
+  $('modelToggle').textContent = open ? '−' : '+';
+  $('modelToggle').setAttribute('aria-expanded', String(open));
+  $('modelToggle').setAttribute('aria-label', open ? '折叠 Model' : '展开 Model');
+};
+renderPrefs();
+
+const unavailable = (data) => `<div class="empty">Unavailable${data?.error ? ` · ${esc(data.error)}` : ''}</div>`;
+function renderQuota(data) {
+  const plan = data?.available ? String(data.planType || '') : '';
+  $('planType').hidden = !plan;
+  setText('planType', /^pro/i.test(plan) ? 'Pro' : /^plus$/i.test(plan) ? 'Plus' : plan);
+  const quota = data?.available ? (data.quota || []).map(q => {
+    const remaining = Number.isFinite(q.remaining) ? q.remaining : null;
+    const width = Math.max(0, Math.min(100, remaining ?? 0));
+    const level = width < 10 ? ' low' : width < 30 ? ' warn' : '';
+    const value = remaining == null ? '—' : `${remaining}%`;
+    return `<div class="quota-item"><div class="row quota-label"><span class="quota-name">${esc(q.bucket === 'Week' ? '7d' : q.bucket)}</span><span class="quota-value">${esc(value)}</span><span class="quota-reset">${q.resetDelay ? `↻ ${esc(q.resetDelay)}` : ''}</span></div><div class="bar-bg"><div class="bar-fg${level}" style="width:${esc(width)}%"></div></div></div>`;
+  }).join('') || '<div class="empty">暂无额度数据。</div>' : unavailable(data);
+  renderMarkup('quota', quota);
+}
+function renderDshStats(data) {
+  const auth = $('auth');
+  auth.hidden = !data?.available;
+  if (!data?.available) { renderMarkup('dshStats', unavailable(data)); return; }
+  const api = data.authMode === 'API Key';
+  const balance = data.balance;
+  const label = api ? (balance?.formatted ? `API · ${balance.formatted}` : 'API') : 'Desktop';
+  const balanceDetail = api && balance ? `granted ${balance.granted} ${balance.currency} · topped_up ${balance.toppedUp} ${balance.currency}` : label;
+  renderMarkup('auth', `<span title="${esc(balanceDetail)}">${esc(label)}</span>`);
+  const summary = data.summary || {};
+  const tokens = tokenDetail(summary);
+  const cache = `缓存命中 ${summary.cacheHitRate == null ? '—' : `${summary.cacheHitRate}%`} · ${tokens}`;
+  renderMarkup('dshStats', `<div class="stats">
+    <div class="metric"><div class="metric-label" title="${data.displayState === 'active' ? '当前已用 Token' : '上次任务 Token'}">TOKENS</div><div id="tokTotal" class="metric-value" title="${esc(tokens)}">${esc(fmtTok(summary.totalTokens))}</div></div>
+    <div class="metric"><div class="metric-label" title="${esc(cache)}">EST. COST</div><div id="rightValue" class="metric-value" title="${esc(cache)}">${esc(fmtCost(summary.totalCostCny))}</div></div>
+  </div>`);
+}
+function renderSwarm(data) {
+  const swarms = backends.flatMap(backend => {
+    const status = data[backend];
+    return status?.available && status.swarm ? [{
+      ...status.swarm, backend, running: status.runningCount > 0 || status.displayState === 'active'
+    }] : [];
+  });
+  const active = swarms.filter(swarm => swarm.running);
+  const chosen = active.length > 1 && active[0].id !== active[1].id ? active : (active.length ? active : swarms).slice(0, 1);
+  $('swarmBanner').hidden = !chosen.length;
+  $('swarmBanner').classList.toggle('split', chosen.length > 1);
+  renderMarkup('swarmBanner', chosen.map(swarm => `<div class="swarm-line"><div class="swarm-title">${esc(swarm.title || `${backendNames[swarm.backend]} Swarm`)}</div>${swarm.goal ? `<div class="swarm-goal" title="${esc(swarm.goal)}">${esc(swarm.goal)}</div>` : ''}</div>`).join(''));
+}
+
+const agentKey = (a) => `${a.backend}:${a.id}`;
+const statusLabel = (status) => status === 'running' ? 'working' : status === 'blocked' ? 'blocked' :
+  ['fail', 'failed', 'error'].includes(status) ? 'fail' : ['ok', 'done', 'completed', 'success'].includes(status) ? 'done' : 'waiting';
+const dotOf = (a) => ({ working: 'active', blocked: 'fail' }[statusLabel(a.status)] || statusLabel(a.status));
+let agents = [], coordinator = null, selectedAgent = null;
+function renderMetrics(a, running) {
+  const metrics = [];
+  const usage = a.usage;
+  if (a.backend === 'codex') {
+    if (a.context != null) metrics.push(`<span>${esc(a.context)}% ctx</span>`);
+    if (usage?.totalTokens != null) metrics.push(`<span>${esc(fmtTok(usage.totalTokens))} tok</span>`);
+  } else {
+    const input = Number(usage?.inputTokens) || 0;
+    const cache = Number(usage?.cacheReadTokens) || 0;
+    const total = usage?.totalTokens ?? (input + cache + (Number(usage?.outputTokens) || 0));
+    metrics.push(`<span title="${esc(usage ? tokenDetail(usage) : '等待统计')}">${esc(fmtTok(total))} tok</span>`);
+    if (input + cache > 0) metrics.push(`<span>${esc(Math.round(cache * 100 / (input + cache)))}% cache</span>`);
+    if (a.costCny != null) metrics.push(`<span>${esc(fmtCost(a.costCny))}</span>`);
+  }
+  const started = timestamp(a.startedAt);
+  if (running && started > 0) metrics.push(`<span class="timer" data-started="${esc(started)}">${esc(duration((Date.now() - started) / 1000))}</span>`);
+  else if (a.elapsedSec != null && a.elapsedSec !== '') metrics.push(`<span>${esc(duration(a.elapsedSec))}</span>`);
+  const relative = running ? '' : ago(timestamp(a.finishedAt || a.startedAt));
+  return `<div class="meta">${metrics.join('<span class="meta-sep">·</span>')}${relative ? `<span class="meta-status">${esc(relative)}</span>` : ''}</div>`;
+}
+function renderAgent(a) {
+  const key = agentKey(a);
+  const running = a.status === 'running';
+  const selected = selectedAgent === key;
+  const status = statusLabel(a.status);
+  const { name, activity, nameTitle } = a.headline;
+  const codex = a.backend === 'codex';
+  const model = codex ? a.model || a.profile || 'codex' : `${a.tier || 'flash'}/${a.effort || 'high'}`;
+  const provenance = codex && a.model && a.profile && a.profile !== a.model ? `${a.model} (profile: ${a.profile})` : model;
+  return `<div class="agent ${esc(a.backend)}${running ? ' running' : ''}${selected ? ' selected' : ''}" role="button" tabindex="0" aria-pressed="${esc(selected)}" data-agent="${esc(key)}">
+    <div class="row"><span class="dot ${esc(dotOf(a))}"></span><span class="name"${nameTitle ? ` title="${esc(nameTitle)}"` : ''}>${esc(name)}</span><span class="engine-badge">${esc(a.backend)}</span><span class="pill ${codex ? 'sol' : 'pro'}" title="${esc(provenance)}">${esc(model)}</span>${a.workspace ? `<span class="pill" title="${esc(a.workspace)}">${esc(a.workspace)}</span>` : ''}<span class="state-badge status-${esc(status)}">${esc(status)}</span></div>
+    ${activity ? `<div class="activity">${esc(activity)}</div>` : ''}${renderMetrics(a, running)}
+  </div>`;
+}
+function renderAgents() {
+  const live = agents.filter(a => a.status === 'running');
+  const rootEngine = live[0]?.backend || '';
+  const rootTitle = `${agents.length} worker${agents.length > 1 ? 's' : ''}${live.length ? ` · ${live.length} running` : ''}`;
+  const rootMeta = [coordinator?.name, coordinator?.effort].filter(Boolean).join(' · ');
+  $('flow').hidden = !agents.length;
+  renderMarkup('flowRoot', `<div class="root-node ${esc(rootEngine)}" title="${esc(rootTitle)}"><span class="flow-mark${live.length ? ' live' : ''}"></span><span class="flow-root">Coordinator</span></div>${rootMeta ? `<div class="root-meta">${esc(rootMeta)}</div>` : ''}`);
+  $('flowNodes').style.setProperty('--n', String(agents.length || 1));
+  renderMarkup('flowNodes', agents.map(a => {
+    const key = agentKey(a);
+    return `<button class="flow-node ${esc(a.backend)}${a.status === 'running' ? ' running' : ''}" data-agent="${esc(key)}" data-backend="${esc(a.backend)}" aria-pressed="${esc(key === selectedAgent)}" title="${esc(a.headline.tooltip)}"><span class="dot ${esc(dotOf(a))}"></span><span class="flow-node-label">${esc(a.headline.label)}</span></button>`;
+  }).join(''), 'agent');
+  $('agents').classList.toggle('agent-list', !!agents.length);
+  renderMarkup('agents', agents.map(renderAgent).join('') || '<div class="empty">当前会话暂无运行记录。</div>', 'agent');
+  updateTimers();
+  queueGraph();
+}
 function updateTimers() {
   const now = Date.now();
   for (const timer of document.querySelectorAll('.timer')) {
@@ -172,47 +486,154 @@ function updateTimers() {
   }
 }
 
+// Keep the SVG stable between polls so live sparks keep their animation phase.
+function queueGraph() { (globalThis.requestAnimationFrame || (callback => callback()))(drawGraph); }
+function drawGraph() {
+  const flow = $('flow');
+  const svg = $('graph');
+  if (flow.hidden) { svg.innerHTML = ''; svg.dataset.signature = ''; return; }
+  const base = flow.getBoundingClientRect();
+  const root = $('flowRoot').getBoundingClientRect();
+  const x0 = Math.round(root.left + root.width / 2 - base.left);
+  const y0 = Math.round(root.bottom - base.top + 3);
+  const edges = Array.from($('flowNodes').querySelectorAll('.flow-node'), (node) => {
+    const rect = node.getBoundingClientRect();
+    return {
+      x: Math.round(rect.left + rect.width / 2 - base.left), y: Math.round(rect.top - base.top - 1),
+      backend: node.dataset.backend, live: node.classList.contains('running'), selected: node.getAttribute('aria-pressed') === 'true'
+    };
+  });
+  const still = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const signature = JSON.stringify([x0, y0, edges, still]);
+  if (svg.dataset.signature === signature) return;
+  svg.dataset.signature = signature;
+  svg.innerHTML = edges.map(({ x, y, backend, live, selected }, i) => {
+    const dy = Math.round((y - y0) * .58);
+    const path = esc(`M${x0} ${y0} C${x0} ${y0 + dy} ${x} ${y - dy} ${x} ${y}`);
+    return `<path class="edge ${esc(backend)}${selected ? ' selected' : ''}${live ? ' live' : ''}" d="${path}"/>${live && !still ? `<circle class="spark ${esc(backend)}" r="2"><animateMotion dur="1.8s" begin="${esc((i * .35).toFixed(2))}s" repeatCount="indefinite" path="${path}"/></circle>` : ''}`;
+  }).join('');
+}
+$('flowNodesWrap').addEventListener('scroll', queueGraph, { passive: true });
+
+const expanded = new Set();
+let boardFilter = 'all', boardPosts = [], allBoardPosts = [], statuses = {};
+const postKey = (p) => `${p.backend || ''}:${p.id}`;
+// Use the same identity as the Hub API to recover a shared post's provenance.
+const boardIdentity = (p) => `${p.fullTime || ''}|${p.author || ''}|${p.body || p.summary || ''}`;
+const chevron = '<svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 2.5 3 3.5-3 3.5"/></svg>';
+function renderBoard() {
+  const agent = agents.find(a => agentKey(a) === selectedAgent);
+  let posts = boardPosts;
+  if (agent) {
+    const source = statuses[agent.backend];
+    const sourcePosts = source.allBoardPosts ?? source.boardPosts ?? [];
+    const shared = new Set(sourcePosts.filter(p => p.agentId === agent.id).map(boardIdentity));
+    posts = allBoardPosts.filter(p => p.agentId === agent.id && (!p.backend || p.backend === agent.backend || shared.has(boardIdentity(p))));
+  }
+  if (boardFilter === 'reports') posts = posts.filter(p => !p.isCoordinator);
+  $('boardSec').hidden = !boardPosts.length && !allBoardPosts.length && !agent;
+  $('agentFilter').hidden = !agent;
+  $('agentFilter').className = `filter-chip${agent ? ` ${agent.backend}` : ''}`;
+  setText('agentFilter', agent ? `@${agent.headline.name} ×` : '');
+  setText('boardCount', posts.length);
+  $('filterAll').setAttribute('aria-pressed', String(boardFilter === 'all'));
+  $('filterReports').setAttribute('aria-pressed', String(boardFilter === 'reports'));
+  renderMarkup('board', posts.map(p => {
+    const key = postKey(p);
+    const open = p.hasMore && expanded.has(key);
+    const author = p.isCoordinator ? (p.target ? `Coordinator → @${withoutAt(p.target)}` : 'Coordinator') : `@${withoutAt(p.author)} → Coordinator`;
+    const controls = p.hasMore ? ` role="button" tabindex="0" aria-expanded="${esc(open)}" data-post="${esc(key)}"` : '';
+    return `<div class="post${p.isCoordinator ? '' : ' report'}${p.backend ? ` ${esc(p.backend)}` : ''}${p.hasMore ? ' expandable' : ''}"${controls}>
+      <div class="post-head"><span>${esc(author)}</span><span class="post-right"><time class="post-time" title="${esc(p.fullTime)}">${esc(p.time || p.fullTime)}</time>${p.hasMore ? chevron : ''}</span></div>
+      <div class="post-body ${open ? 'full' : 'summary'}">${esc(open ? p.body ?? p.summary : p.summary ?? p.body)}</div>
+    </div>`;
+  }).join('') || '<div class="empty">暂无汇报。</div>', 'post');
+}
+function selectAgent(key) {
+  selectedAgent = key === selectedAgent ? null : key;
+  renderAgents();
+  renderBoard();
+}
+function bindActivation(id, key, activate, keyboard = true) {
+  const handle = (event) => {
+    const element = event.target.closest(`[data-${key}]`);
+    if (!element) return;
+    if (event.type === 'keydown') event.preventDefault();
+    activate(element.dataset[key]);
+  };
+  $(id).addEventListener('click', handle);
+  if (keyboard) $(id).addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ') handle(event);
+  });
+}
+bindActivation('agents', 'agent', selectAgent);
+bindActivation('flow', 'agent', selectAgent, false);
+bindActivation('board', 'post', (key) => {
+  if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
+  renderBoard();
+});
+$('filterAll').onclick = () => { boardFilter = 'all'; renderBoard(); };
+$('filterReports').onclick = () => { boardFilter = 'reports'; renderBoard(); };
+$('agentFilter').onclick = () => selectAgent(null);
+
+let scope = '';
 function render(data) {
-  const conversationId = data.conversationId || '';
-  $('quota').innerHTML = backends.map(backend => renderQuota(backend, data.backends?.[backend])).join('');
-  renderDetails('tree', renderTree(data, conversationId));
-  renderDetails('board', (data.board || []).map(post => renderPost(post, conversationId, data.backends?.[post.backend]?.swarm?.id)).join('') || '<p class="empty">No board posts</p>');
-  updateTimers();
+  statuses = data.backends || {};
+  renderQuota(statuses.codex);
+  renderDshStats(statuses.dsh);
+  renderSwarm(statuses);
+  for (const backend of backends) $(`${backend}Model`).disabled = !statuses[backend]?.available;
+  const running = backends.reduce((total, backend) => total + (statuses[backend]?.available ? Number(statuses[backend].runningCount) || 0 : 0), 0);
+  $('dot').className = `dot ${running ? 'active' : 'done'}`;
+  setText('agentState', running ? `${running} working` : 'idle');
+  const nextScope = JSON.stringify([data.conversationId || getConversationId(), ...backends.map(backend => statuses[backend]?.swarm?.id)]);
+  if (nextScope !== scope) { expanded.clear(); selectedAgent = null; scope = nextScope; }
+  coordinator = data.coordinator;
+  agents = backends.flatMap(backend => statuses[backend]?.available ? (statuses[backend].displayedAgents || []).map(a => ({ ...a, backend, headline: textOf(a) })) : []);
+  agents.sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'));
+  if (!agents.some(a => agentKey(a) === selectedAgent)) selectedAgent = null;
+  boardPosts = data.board || [];
+  allBoardPosts = data.allBoardPosts || boardPosts;
+  renderAgents();
+  renderBoard();
 }
 
-const fetchApi = (...args) => (window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch)(...args);
+async function requestJson(url, options) {
+  const bridge = window.sidecar;
+  const response = await (bridge?.fetch ? bridge.fetch(url, options) : fetch(url, options));
+  const data = await response.json();
+  if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
 const getConversationId = () => window.sidecar?.conversationId || new URLSearchParams(location.search).get('conversationId') || '';
 const visible = () => !document.hidden && innerWidth > 0 && innerHeight > 0;
 let workspaceUris = [];
 let workspaceVersion = 0;
 let pendingRequest;
 const statusQuery = () => new URLSearchParams({ conversationId: getConversationId(), workspaces: JSON.stringify(workspaceUris) }).toString();
-
 async function load() {
   const query = statusQuery();
   if (pendingRequest?.query === query) return;
   const request = { query };
   pendingRequest = request;
   const current = () => pendingRequest === request && statusQuery() === query;
+  const versions = backends.map(backend => modelState[backend].version);
   try {
-    const response = await fetchApi(`/api/status?${query}`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    if (data.error) throw new Error(data.error);
-    if (current()) {
-      render(data);
-      $('error').hidden = true;
-    }
+    const data = await requestJson(`/api/status?${query}`);
+    if (!current()) return;
+    backends.forEach((backend, i) => {
+      const state = modelState[backend];
+      if (!state.saving && versions[i] === state.version) applyPrefs(backend, data.backends?.[backend]);
+    });
+    renderPrefs();
+    render(data);
+    $('error').hidden = true;
   } catch (error) {
-    if (current()) {
-      $('error').innerHTML = esc(error.message || error);
-      $('error').hidden = false;
-    }
+    if (current()) { setText('error', error.message || error); $('error').hidden = false; }
   } finally {
     if (pendingRequest === request) pendingRequest = undefined;
   }
 }
-
 async function updateWorkspaces(uris) {
   const version = ++workspaceVersion;
   let result;
@@ -222,6 +643,26 @@ async function updateWorkspaces(uris) {
   if (visible()) await load();
 }
 
+$('refresh').onclick = () => {
+  const button = $('refresh');
+  button.classList.remove('spin');
+  void button.offsetWidth;
+  button.classList.add('spin');
+  clearTimeout(button.spinTimer);
+  button.spinTimer = setTimeout(() => button.classList.remove('spin'), 300);
+  return load();
+};
+for (const button of document.querySelectorAll('.copy')) {
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(button.dataset.copy);
+      button.classList.add('copied');
+      button.title = 'Copied';
+      clearTimeout(button.copyTimer);
+      button.copyTimer = setTimeout(() => { button.classList.remove('copied'); button.title = 'Copy command'; }, 1400);
+    } catch { button.title = 'Copy failed'; }
+  });
+}
 let wasVisible = visible();
 function visibilityChanged() {
   const current = visible();
@@ -229,7 +670,7 @@ function visibilityChanged() {
   wasVisible = current;
 }
 document.addEventListener('visibilitychange', visibilityChanged);
-window.addEventListener('resize', visibilityChanged);
+window.addEventListener('resize', () => { visibilityChanged(); if (visible()) queueGraph(); });
 setInterval(() => { if (visible()) load(); }, 3000);
 setInterval(() => { if (visible()) updateTimers(); }, 1000);
 try { window.sidecar?.onWorkspaceChange?.(updateWorkspaces); } catch {}

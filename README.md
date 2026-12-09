@@ -67,7 +67,7 @@ Run `bash scripts/uninstall.sh` from the clone to remove the plugins. Use `bash 
 
 ## Workers Hub
 
-Workers Hub is an optional, read-only Antigravity panel for the current conversation. It shows coordinator details when available, Codex quota, DSH balance, and swarm activity and board posts from both engines. The installer includes it by default. To use it, enable **Workers Hub** under **Customizations → Installed**, then open its panel.
+Workers Hub is an optional Antigravity panel for the current conversation that fuses the Codex Worker and DSH Worker views into one layout. It shows Codex quota bars, DSH token/cost stats and balance, collapsible model/effort controls for both engines, a unified Coordinator → Workers SVG flow graph, and a deduplicated shared board. The installer includes it by default. To use it, enable **Workers Hub** under **Customizations → Installed**, then open its panel.
 
 ## Preliminary Benchmark Results
 

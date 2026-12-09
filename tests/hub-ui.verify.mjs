@@ -5,156 +5,393 @@ import { createContext, runInContext } from 'node:vm';
 const html = readFileSync(new URL('../plugins/workers-hub/sidecars/hub/index.html', import.meta.url), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
 assert.ok(script, 'sidecar includes an inline rendering script');
+assert.match(html, /<html lang="zh-CN">/);
 assert.match(html, /<script src="\/preload\.js"><\/script>/);
-assert.match(html, /\.quota-chip\.unavailable[^{}]*\{[^}]*color:\s*var\(--dim\)/);
+assert.match(html, /<img src="\/logo\.svg" class="brand"/);
+assert.match(html, /\.refresh\.spin svg\s*\{[^}]*rotate\(/);
+assert.match(html, /\.quota-value\s*\{[^}]*font-size: 15px/);
+assert.match(html, /\.stats\s*\{[^}]*grid-template-columns: 1fr 1fr/);
+assert.match(html, /\.codex\s*\{ --engine: var\(--green\)/);
+assert.match(html, /\.dsh\s*\{ --engine: var\(--pro\)/);
+assert.match(html, /--green: #34b985/);
+assert.match(html, /--pro: #b788e4/);
+assert.match(html, /\.graph \.spark\s*\{ fill: var\(--engine\)/);
+assert.match(html, /\.agent\.running::after\s*\{[^}]*var\(--engine\)/);
+assert.match(html, /<svg id="graph" class="graph"/);
 
 const malicious = '<script>alert("x & y")</script>';
 const escaped = '&lt;script&gt;alert(&quot;x &amp; y&quot;)&lt;/script&gt;';
-const startedAt = '2026-12-07T01:00:00Z';
+const startedAt = Date.parse('2026-12-07T01:00:00Z');
+const codexPrefs = { profile: 'auto', model: '', reasoningEffort: '' };
+const dshPrefs = { tier: 'auto', effort: '' };
+const assignment = {
+  id: 'dispatch', agentId: 'worker', author: 'coordinator', target: 'worker', isCoordinator: true,
+  time: '01:00', fullTime: '2026-12-07 01:00:00', summary: 'Shared assignment', body: 'Shared assignment'
+};
+const codexReport = {
+  id: 'report', agentId: 'worker', author: 'worker', time: '01:01', fullTime: '2026-12-07 01:01:00',
+  summary: `Codex summary ${malicious}`, body: `Codex full body\n${malicious}`, hasMore: true
+};
+const dshReport = { ...codexReport, summary: 'DSH summary', body: 'DSH full body' };
+const olderReport = { ...dshReport, id: 'earlier', time: '00:55', summary: 'Older DSH report', body: 'Older DSH report', hasMore: false };
+const board = [
+  { ...codexReport, backend: 'codex' },
+  { ...dshReport, backend: 'dsh' },
+  { ...assignment, backend: 'codex' }
+];
 const status = {
-  updatedAt: '2026-12-07T01:01:05Z',
-  conversationId: 'abcdef12-3456',
+  conversationId: 'hub-conversation',
   coordinator: { id: 'root', name: 'GPT 6', effort: 'High' },
   backends: {
     codex: {
-      available: true,
-      quota: [{ bucket: '5h', remaining: 83 }, { bucket: 'Week', remaining: 42 }],
-      swarm: { id: 'codex-swarm', title: 'Build Hub' },
-      runningCount: 1,
+      available: true, displayState: 'active', runningCount: 1, planType: 'pro',
+      swarm: { id: 'codex-swarm', title: 'Build Hub', goal: `Fuse panels ${malicious}` },
+      quota: [{ bucket: '5h', remaining: 22, resetDelay: `2h ${malicious}` }, { bucket: 'Week', remaining: 9, resetDelay: '3d' }],
+      prefs: codexPrefs,
+      profiles: [{ id: 'luna', model: 'gpt-6-luna' }, { id: 'sol', model: 'gpt-6.2-sol' }],
+      models: [{ slug: 'gpt-6.2-sol', displayName: `Sol ${malicious}` }],
       displayedAgents: [{
-        id: 'worker', title: `@codex ${malicious}`, model: `gpt-6.2-sol ${malicious}`, profile: 'luna', tier: 'flash',
-        status: 'running', startedAt, usage: { totalTokens: 1250 },
-        activityText: `Writing ${malicious}`, lastReport: `Earlier report ${malicious}`
-      }]
+        id: 'worker', title: `@codex ${malicious}`, model: 'gpt-6.2-sol', profile: 'luna', status: 'running',
+        startedAt: new Date(startedAt).toISOString(), context: 18, usage: { totalTokens: 1250 }, activityText: `Writing ${malicious}`
+      }, {
+        id: 'review', title: '[Reviewer] Check the graph', profile: 'terra', status: 'done', startedAt, finishedAt: startedAt + 3000, elapsedSec: 3
+      }],
+      boardPosts: [codexReport, assignment], allBoardPosts: [codexReport, assignment]
     },
     dsh: {
-      available: true,
-      balance: { formatted: '¥42.50' },
-      summary: { cacheHitRate: 0 },
-      swarm: { id: 'dsh-swarm' },
-      runningCount: 0,
+      available: true, displayState: 'active', runningCount: 1, authMode: 'API Key',
+      swarm: { id: 'dsh-swarm', title: 'Check Hub', goal: 'Exercise the fused UI' },
+      balance: { formatted: '¥42.50', granted: 40, toppedUp: 2.5, currency: 'CNY' },
+      summary: { totalTokens: 5100, inputTokens: 1000, cacheReadTokens: 4000, outputTokens: 100, cacheHitRate: 80, totalCostCny: .0032 },
+      prefs: dshPrefs, tiers: [{ id: 'flash', model: 'deepseek-v4-flash' }, { id: 'pro', model: 'deepseek-v4-pro' }],
       displayedAgents: [{
-        id: 'worker', title: '@dsh', tier: 'pro', status: 'done',
-        startedAt: Date.parse(startedAt), finishedAt: Date.parse(startedAt) + 3000,
-        usage: { totalTokens: 0 }, lastReport: 'DSH report'
-      }]
+        id: 'worker', title: '@dsh', tier: 'pro', effort: 'max', status: 'running', startedAt,
+        usage: { inputTokens: 1000, cacheReadTokens: 4000, outputTokens: 100 }, costCny: .0032
+      }],
+      boardPosts: [dshReport, assignment], allBoardPosts: [dshReport, { ...assignment, id: 'dsh-dispatch' }, olderReport]
     }
   },
-  board: [
-    { id: 'post', backend: 'dsh', author: `dsh ${malicious}`, time: '01:01', fullTime: '2026-12-07 01:01:00', summary: `Summary ${malicious}`, body: `Full body\n${malicious}` },
-    { id: 'post', backend: 'codex', author: 'codex', time: '01:00', fullTime: '2026-12-07 01:00:00', summary: 'Codex summary', body: 'Codex full body' }
-  ]
+  board,
+  allBoardPosts: [...board, { ...olderReport, backend: 'dsh' }]
 };
 
-const elements = Object.fromEntries(['quota', 'tree', 'board', 'error'].map(id => [id, { innerHTML: '', querySelectorAll: () => [] }]));
-const timer = { dataset: { started: String(Date.parse(startedAt)) }, innerHTML: '' };
+function element(attrs = '') {
+  const attributes = new Map(Array.from(attrs.matchAll(/([\w-]+)="([^"]*)"/g), ([, key, value]) => [key, value]));
+  const events = new Map();
+  const properties = new Map();
+  const node = {
+    className: attributes.get('class') || '', innerHTML: '', textContent: '', dataset: {},
+    hidden: /\shidden(?:\s|$)/.test(attrs), disabled: /\sdisabled(?:\s|$)/.test(attrs),
+    style: { setProperty: (key, value) => properties.set(key, value) },
+    addEventListener: (type, handler) => events.set(type, handler),
+    fire: (type, event = {}) => events.get(type)({ type, ...event }),
+    setAttribute: (key, value) => attributes.set(key, value),
+    getAttribute: key => attributes.get(key)
+  };
+  function setClass(name, active) {
+    const classes = new Set(node.className.split(/\s+/).filter(Boolean));
+    if (active) classes.add(name); else classes.delete(name);
+    node.className = [...classes].join(' ');
+  }
+  node.classList = {
+    add: name => setClass(name, true), remove: name => setClass(name, false),
+    toggle: setClass, contains: name => node.className.split(/\s+/).includes(name)
+  };
+  return node;
+}
+const elements = Object.fromEntries(Array.from(html.matchAll(/<\w+([^<>]*\bid="([\w-]+)"[^<>]*)>/g), ([, attrs, id]) => [id, element(attrs)]));
+const markup = id => elements[id].innerHTML;
+const buttonEvent = (key, value, extra = {}) => ({
+  target: { closest: selector => selector === `[data-${key}]` ? { dataset: { [key]: value }, ...extra } : null }
+});
+const copyButtons = Array.from(html.matchAll(/<button([^>]*data-copy="([^"]+)"[^>]*)>/g), ([, attrs, copy]) => {
+  const button = element(attrs);
+  button.dataset.copy = copy;
+  return button;
+});
+
+elements.flow.getBoundingClientRect = () => ({ left: 14, top: 300, width: 304 });
+elements.flowRoot.getBoundingClientRect = () => ({ left: 14, width: 304, bottom: 340 });
+elements.flowNodes.querySelectorAll = selector => {
+  assert.equal(selector, '.flow-node');
+  return Array.from(markup('flowNodes').matchAll(/<button([^>]+)>/g), ([, attrs], i) => {
+    const node = element(attrs);
+    node.dataset.backend = node.getAttribute('data-backend');
+    node.getBoundingClientRect = () => ({ left: 24 + i * 100, top: 366, width: 80 });
+    return node;
+  });
+};
+const timer = { dataset: { started: String(startedAt) }, innerHTML: '' };
 const intervals = new Map();
+const timeouts = new Map();
+const copied = [];
 const events = new Map();
 const requests = [];
+let numTimeouts = 0;
+let now = startedAt + 65000;
+let reduceMotion = false;
+let nextStatus = status;
+let statusRequest;
+let prefsRequest;
+const persisted = { codex: { ...codexPrefs }, dsh: { ...dshPrefs } };
+const response = (data, ok = true) => ({ ok, json: async () => data });
+const save = ({ backend, ...patch }) => {
+  persisted[backend] = { ...persisted[backend], ...patch };
+  return response({ ok: true, backend, prefs: persisted[backend] });
+};
 const sidecar = {
   conversationId: status.conversationId,
   getWorkspaceUris: async () => ['file:///first workspace'],
   onWorkspaceChange(callback) { this.changeWorkspace = callback; },
-  async fetch(url) {
+  fetch(url, options) {
     assert.equal(this, sidecar, 'bridge fetch retains its receiver');
-    requests.push(url);
-    return { ok: true, json: async () => status };
+    const payload = options ? JSON.parse(options.body) : undefined;
+    requests.push({ url, options, payload });
+    if (url === '/api/prefs') return prefsRequest ? prefsRequest(payload) : save(payload);
+    return statusRequest ? statusRequest() : response(nextStatus);
   }
 };
 const document = {
   hidden: true,
   getElementById: id => elements[id],
-  querySelectorAll: selector => selector === '.timer' ? [timer] : [],
+  querySelectorAll: selector => selector === '.timer' ? [timer] : selector === '.copy' ? copyButtons : [],
   addEventListener: (event, callback) => events.set(event, callback)
 };
 const context = createContext({
-  window: { sidecar, addEventListener: () => {} }, document, status, URLSearchParams,
-  fetch: async url => {
-    requests.push(url);
-    return { ok: true, json: async () => status };
-  },
+  window: { sidecar, addEventListener: (event, callback) => events.set(event, callback) },
+  document, URLSearchParams, status,
+  fetch: url => { requests.push({ url }); return response(nextStatus); },
   location: { search: '?conversationId=url-fallback' }, innerWidth: 320, innerHeight: 700,
-  Date: class extends Date { static now() { return Date.parse(status.updatedAt); } },
-  setInterval: (callback, delay) => intervals.set(delay, callback)
+  Date: class extends Date { static now() { return now; } },
+  matchMedia: () => ({ matches: reduceMotion }),
+  navigator: { clipboard: { writeText: async value => copied.push(value) } },
+  setInterval: (callback, delay) => intervals.set(delay, callback),
+  setTimeout: (callback, delay) => { timeouts.set(++numTimeouts, { callback, delay }); return numTimeouts; },
+  clearTimeout: id => timeouts.delete(id)
 });
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const load = () => runInContext('load()', context);
+const render = (data) => { context.fixture = data; runInContext('render(fixture)', context); };
+const statusRequests = () => requests.filter(request => request.url.startsWith('/api/status?'));
+const query = () => new URL(statusRequests().at(-1).url, 'https://sidecar.invalid').searchParams;
+const postRequests = () => requests.filter(request => request.url === '/api/prefs');
 runInContext(script, context);
-runInContext('render(status)', context);
 
-const pills = markup => [...markup.matchAll(/<span class="pill\b[^>]*>([^<]*)<\/span>/g)].map(match => match[1]);
-assert.deepEqual(pills(elements.tree.innerHTML), [`gpt-6.2-sol ${escaped}`, 'pro']);
-for (const [backend, fields, label] of [
-  ['codex', { profile: 'luna', tier: 'pro' }, 'luna'],
-  ['dsh', { tier: 'flash' }, 'flash'],
-  ['codex', {}, 'codex'],
-  ['dsh', {}, 'dsh']
-]) {
-  context.worker = { id: 'fallback', ...fields };
-  context.backend = backend;
-  assert.deepEqual(pills(runInContext('renderWorker(worker, backend)', context)), [label]);
-}
-
-for (const region of ['quota', 'tree', 'board']) {
-  for (const backend of ['codex', 'dsh']) {
-    assert.match(elements[region].innerHTML, new RegExp(`<span class="badge ${backend}">${backend}</span>`));
-  }
-  assert.doesNotMatch(elements[region].innerHTML, /<\/?script\b/i);
-}
-assert.match(elements.quota.innerHTML, />5h<\/span><span>83%/);
-assert.match(elements.quota.innerHTML, />Week<\/span><span>42%/);
-assert.match(elements.quota.innerHTML, />Balance<\/span><span>¥42\.50/);
-assert.match(elements.quota.innerHTML, />Cache hit<\/span><span>0%/);
-assert.match(elements.tree.innerHTML, /GPT 6 · High/);
-assert.match(elements.tree.innerHTML, /title="abcdef12-3456">abcdef12…/);
-assert.match(elements.tree.innerHTML, /Build Hub[\s\S]*?>1 running</);
-assert.match(elements.tree.innerHTML, /dsh-swarm[\s\S]*?>0 running</);
-assert.ok(elements.tree.innerHTML.includes(`title="@codex ${escaped}">@codex ${escaped}`));
-assert.ok(elements.tree.innerHTML.includes(`<span class="timer" data-started="${Date.parse(startedAt)}">`));
-assert.match(elements.tree.innerHTML, />1\.3k tok</);
-assert.match(elements.tree.innerHTML, />done<\/span><span>3s<\/span><span>0 tok</);
-assert.match(elements.tree.innerHTML, /<details class="worker"[^>]*><summary class="worker-head">/);
-assert.ok(elements.tree.innerHTML.includes(`<div class="detail"><p>Writing ${escaped}</p><p>Earlier report ${escaped}</p></div>`));
-assert.match(elements.board.innerHTML, /<details class="post"[^>]*><summary class="post-head">/);
-assert.ok(elements.board.innerHTML.includes(`@dsh ${escaped}`));
-assert.ok(elements.board.innerHTML.includes(`class="post-preview">Summary ${escaped}</span>`));
-assert.ok(elements.board.innerHTML.includes(`<div class="detail">Full body\n${escaped}</div>`));
-assert.match(elements.board.innerHTML, />01:01<\/time>[\s\S]*>01:00<\/time>/);
-
-for (const backend of ['codex', 'dsh']) {
-  context.unavailableStatus = {
-    ...status,
-    backends: { ...status.backends, [backend]: { ...status.backends[backend], available: false, error: `Offline ${malicious}` } }
-  };
-  runInContext('render(unavailableStatus)', context);
-  assert.ok(elements.quota.innerHTML.includes(`<div class="quota-chip unavailable"><span class="badge ${backend}">${backend}</span><div>Offline ${escaped}</div>`));
-  assert.doesNotMatch(elements.tree.innerHTML, new RegExp(`class="badge ${backend}"`));
-}
-
-await new Promise(resolve => setImmediate(resolve));
+assert.equal(elements.modelBody.hidden, true);
+assert.equal(elements.modelToggle.getAttribute('aria-expanded'), 'false');
+assert.equal(markup('modelSummary'), 'Codex: Auto · DSH: Auto');
+await settle();
 assert.deepEqual([...intervals.keys()], [3000, 1000]);
 assert.equal(requests.length, 0, 'initial load waits for a visible sidecar');
 document.hidden = false;
 events.get('visibilitychange')();
-await new Promise(resolve => setImmediate(resolve));
-const query = request => new URL(request, 'https://sidecar.invalid').searchParams;
-assert.ok(requests[0].startsWith('/api/status?'));
-assert.equal(query(requests[0]).get('conversationId'), status.conversationId);
-assert.deepEqual(JSON.parse(query(requests[0]).get('workspaces')), ['file:///first workspace']);
-await sidecar.changeWorkspace(['file:///changed']);
-assert.deepEqual(JSON.parse(query(requests.at(-1)).get('workspaces')), ['file:///changed']);
-intervals.get(3000)();
-await new Promise(resolve => setImmediate(resolve));
-assert.equal(requests.length, 3, 'poll fetches while visible');
-timer.innerHTML = '';
-intervals.get(1000)();
-assert.equal(timer.innerHTML, '1m5s');
-document.hidden = true;
-timer.innerHTML = '';
-intervals.get(3000)();
-intervals.get(1000)();
-assert.equal(requests.length, 3, 'poll skips hidden sidecar');
-assert.equal(timer.innerHTML, '', 'elapsed tick skips hidden sidecar');
-context.window.sidecar = undefined;
-await runInContext('load()', context);
-assert.equal(query(requests.at(-1)).get('conversationId'), 'url-fallback');
+await settle();
+assert.equal(query().get('conversationId'), status.conversationId);
+assert.deepEqual(JSON.parse(query().get('workspaces')), ['file:///first workspace']);
 
-console.log('[PASS] Hub sidecar rendering, escaping, and visible polling');
+assert.equal(markup('agentState'), '2 working');
+assert.equal(elements.dot.className, 'dot active');
+assert.equal(markup('planType'), 'Pro');
+assert.match(markup('quota'), />5h<\/span><span class="quota-value">22%/);
+assert.match(markup('quota'), />7d<\/span><span class="quota-value">9%/);
+assert.match(markup('quota'), /class="bar-bg"><div class="bar-fg warn" style="width:22%"/);
+assert.match(markup('quota'), /class="bar-fg low" style="width:9%"/);
+assert.ok(markup('quota').includes(`↻ 2h ${escaped}`));
+assert.match(markup('auth'), />API · ¥42\.50<\/span>/);
+assert.match(markup('dshStats'), /TOKENS[\s\S]*title="in 1\.0k · cache 4\.0k · out 100">5\.1k/);
+assert.match(markup('dshStats'), /EST\. COST[\s\S]*title="缓存命中 80% · in 1\.0k · cache 4\.0k · out 100">≈¥0\.0032/);
+assert.match(markup('swarmBanner'), /Build Hub[\s\S]*Check Hub/);
+assert.equal(elements.swarmBanner.classList.contains('split'), true);
+assert.ok(markup('swarmBanner').includes(`Fuse panels ${escaped}`));
+
+for (const [backend, region, badge] of [['codex', 'quota', 'planType'], ['dsh', 'dshStats', 'auth']]) {
+  render({ ...status, backends: { ...status.backends, [backend]: { available: false, error: `Offline ${malicious}` } } });
+  assert.equal(markup(region), `<div class="empty">Unavailable · Offline ${escaped}</div>`);
+  assert.equal(elements[badge].hidden, true);
+  assert.equal(elements[`${backend}Model`].disabled, true);
+  assert.doesNotMatch(markup('agents'), new RegExp(`class="agent ${backend}\\b`));
+  assert.equal((markup('swarmBanner').match(/class="swarm-line"/g) || []).length, 1);
+}
+render({
+  ...status, backends: {
+    codex: { ...status.backends.codex, planType: 'plus', swarm: status.backends.dsh.swarm },
+    dsh: { ...status.backends.dsh, authMode: 'Desktop' }
+  }
+});
+assert.equal(markup('planType'), 'Plus');
+assert.match(markup('auth'), />Desktop<\/span>/);
+assert.equal((markup('swarmBanner').match(/class="swarm-line"/g) || []).length, 1, 'shared active swarm appears once');
+render({
+  ...status, backends: {
+    codex: { ...status.backends.codex, runningCount: 0, displayState: 'last' },
+    dsh: { ...status.backends.dsh }
+  }
+});
+assert.doesNotMatch(markup('swarmBanner'), /Build Hub/);
+assert.match(markup('swarmBanner'), /Check Hub/);
+render({ ...status, backends: {}, board: [], allBoardPosts: [] });
+assert.equal(elements.swarmBanner.hidden, true);
+assert.equal(elements.flow.hidden, true);
+assert.equal(markup('agentState'), 'idle');
+render(status);
+
+elements.modelToggle.onclick();
+assert.equal(elements.modelBody.hidden, false);
+assert.equal(elements.modelSummary.hidden, true);
+assert.equal(elements.modelToggle.textContent, '−');
+assert.equal(elements.modelToggle.getAttribute('aria-expanded'), 'true');
+assert.equal(elements.codexModelSelect.value, 'auto');
+assert.match(markup('codexModelSelect'), /optgroup label="Profiles"[\s\S]*value="profile:luna"[\s\S]*optgroup label="Models"[\s\S]*value="model:gpt-6\.2-sol"/);
+assert.ok(markup('codexModelSelect').includes(`Sol ${escaped}`));
+const values = (id, name) => Array.from(markup(id).matchAll(new RegExp(`data-${name}="([^"]*)"`, 'g')), ([, value]) => value);
+assert.deepEqual(values('codexEfforts', 'effort'), ['', 'low', 'medium', 'high', 'xhigh', 'max']);
+assert.deepEqual(values('dshTiers', 'tier'), ['auto', 'flash', 'pro']);
+assert.deepEqual(values('dshEfforts', 'effort'), ['', 'low', 'high', 'max']);
+
+let releaseSave;
+prefsRequest = payload => payload.backend === 'codex' && payload.model
+  ? new Promise(resolve => { releaseSave = () => resolve(save(payload)); }) : save(payload);
+const firstSave = elements.codexModelSelect.onchange({ target: { value: 'model:gpt-6.2-sol' } });
+await elements.codexEfforts.onclick(buttonEvent('effort', 'xhigh'));
+assert.equal(postRequests().length, 1, 'same-engine edits queue behind the in-flight save');
+await elements.dshTiers.onclick(buttonEvent('tier', 'pro'));
+assert.equal(postRequests().length, 2, 'DSH saves while Codex has a pending request');
+assert.deepEqual(postRequests().map(({ payload }) => payload), [
+  { backend: 'codex', profile: 'auto', model: 'gpt-6.2-sol' }, { backend: 'dsh', tier: 'pro' }
+]);
+assert.ok(postRequests().every(({ options }) => options.method === 'POST' && options.headers['Content-Type'] === 'application/json'));
+
+nextStatus = { ...status, backends: { ...status.backends, dsh: { ...status.backends.dsh, prefs: { ...persisted.dsh, effort: 'high' } } } };
+await load();
+assert.match(markup('codexEfforts'), /data-effort="xhigh" aria-pressed="true"/, 'poll cannot replace the optimistic queued value');
+assert.match(markup('dshEfforts'), /data-effort="high" aria-pressed="true"/, 'poll still updates the other backend');
+let releasePoll;
+statusRequest = () => new Promise(resolve => { releasePoll = () => resolve(response(status)); });
+const stalePoll = load();
+releaseSave();
+await firstSave;
+assert.deepEqual(postRequests().at(-1).payload, { backend: 'codex', reasoningEffort: 'xhigh' });
+releasePoll();
+await stalePoll;
+assert.equal(elements.codexModelSelect.value, 'model:gpt-6.2-sol');
+assert.match(markup('codexEfforts'), /data-effort="xhigh" aria-pressed="true"/, 'late poll cannot overwrite a completed save');
+statusRequest = undefined;
+prefsRequest = undefined;
+assert.match(markup('codexModelStatus'), /恢复 Auto/);
+await elements.codexModelStatus.onclick(buttonEvent('reset', 'auto'));
+assert.deepEqual(postRequests().at(-1).payload, { backend: 'codex', ...codexPrefs });
+await elements.dshEfforts.onclick(buttonEvent('effort', 'low'));
+assert.deepEqual(postRequests().at(-1).payload, { backend: 'dsh', effort: 'low' });
+await elements.dshTiers.onclick(buttonEvent('tier', 'pro'));
+assert.match(markup('dshModelStatus'), /pro 实际按 high 执行/);
+prefsRequest = () => response({ error: `Save rejected ${malicious}` }, false);
+nextStatus = { ...status, backends: { ...status.backends, dsh: { ...status.backends.dsh, prefs: persisted.dsh } } };
+await elements.dshTiers.onclick(buttonEvent('tier', 'flash'));
+assert.equal(elements.dshModelError.hidden, false);
+assert.equal(markup('dshModelError'), `保存失败：Save rejected ${escaped}`);
+assert.match(markup('dshTiers'), /data-tier="pro" aria-pressed="true"/, 'a rejected write restores persisted preferences');
+prefsRequest = undefined;
+await elements.dshModelStatus.onclick(buttonEvent('reset', 'auto'));
+assert.deepEqual(postRequests().at(-1).payload, { backend: 'dsh', ...dshPrefs });
+elements.modelToggle.onclick();
+assert.equal(elements.modelBody.hidden, true);
+assert.equal(elements.modelSummary.hidden, false);
+assert.equal(markup('modelSummary'), 'Codex: Auto · DSH: Auto');
+
+assert.match(markup('flowRoot'), /class="flow-root">Coordinator<\/span>/);
+assert.match(markup('flowRoot'), /class="root-meta">GPT 6 · High<\/div>/);
+assert.match(markup('flowNodes'), /class="flow-node codex running"[^>]*data-agent="codex:worker"/);
+assert.match(markup('flowNodes'), /class="flow-node dsh running"[^>]*data-agent="dsh:worker"/);
+assert.match(markup('graph'), /class="edge codex live" d="M152 43 C152 \d+ \d+ \d+ \d+ 65"/);
+assert.match(markup('graph'), /class="edge dsh live"[^>]*\/><circle class="spark dsh"[^>]*><animateMotion/);
+assert.match(markup('graph'), /class="spark codex"/);
+reduceMotion = true;
+elements.flowNodesWrap.fire('scroll');
+assert.doesNotMatch(markup('graph'), /animateMotion/);
+reduceMotion = false;
+elements.flowNodesWrap.fire('scroll');
+assert.match(markup('graph'), /animateMotion/);
+assert.equal(elements.agents.className, 'agent-list');
+const rows = markup('agents').split(/(?=<div class="agent )/).filter(Boolean);
+assert.deepEqual(rows.map(row => row.match(/data-agent="([^"]+)"/)[1]), ['codex:worker', 'dsh:worker', 'codex:review']);
+const modelPills = row => Array.from(row.matchAll(/<span class="pill (?:sol|pro)"[^>]*>([^<]*)<\/span>/g), ([, label]) => label);
+assert.deepEqual(rows.map(modelPills), [['gpt-6.2-sol'], ['pro/max'], ['terra']]);
+assert.deepEqual(rows.map(row => (row.match(/class="pill\b/g) || []).length), [1, 1, 1]);
+assert.match(rows[0], /class="engine-badge">codex<\/span>/);
+assert.match(rows[1], /class="engine-badge">dsh<\/span>/);
+assert.ok(rows[0].includes(escaped));
+assert.match(rows[0], /title="gpt-6\.2-sol \(profile: luna\)"/);
+assert.match(rows[0], /18% ctx[\s\S]*1\.3k tok[\s\S]*class="timer"[^>]*>1m5s/);
+assert.match(rows[1], /title="in 1\.0k · cache 4\.0k · out 100">5\.1k tok[\s\S]*80% cache[\s\S]*≈¥0\.0032/);
+assert.match(rows[2], /class="name">Reviewer<\/span>[\s\S]*class="activity">Check the graph<\/div>[\s\S]*>3s<[\s\S]*1m ago/);
+
+assert.equal(elements.boardSec.hidden, false);
+assert.equal(markup('boardCount'), '3');
+assert.match(markup('board'), /Coordinator → @worker/);
+assert.match(markup('board'), /@worker → Coordinator/);
+assert.ok(markup('board').includes(`Codex summary ${escaped}`));
+assert.doesNotMatch(markup('board'), /Codex full body|Older DSH report/);
+elements.board.fire('click', buttonEvent('post', 'codex:report'));
+assert.ok(markup('board').includes(`Codex full body\n${escaped}`));
+assert.match(markup('board'), /aria-expanded="true" data-post="codex:report"/);
+assert.match(markup('board'), /aria-expanded="false" data-post="dsh:report"/);
+elements.board.fire('keydown', { ...buttonEvent('post', 'codex:report'), key: 'Enter', preventDefault() {} });
+assert.doesNotMatch(markup('board'), /Codex full body/);
+elements.agents.fire('click', buttonEvent('agent', 'codex:worker'));
+assert.equal(elements.agentFilter.hidden, false);
+assert.equal(markup('agentFilter'), `@codex ${escaped} ×`);
+assert.equal(markup('boardCount'), '2');
+assert.doesNotMatch(markup('board'), /DSH summary/);
+elements.flow.fire('click', buttonEvent('agent', 'dsh:worker'));
+assert.equal(markup('agentFilter'), '@dsh ×');
+assert.match(markup('graph'), /class="edge dsh selected live"/);
+assert.equal(markup('boardCount'), '3');
+assert.match(markup('board'), /DSH summary[\s\S]*Shared assignment[\s\S]*Older DSH report/);
+assert.doesNotMatch(markup('board'), /Codex summary/);
+elements.filterReports.onclick();
+assert.equal(elements.filterReports.getAttribute('aria-pressed'), 'true');
+assert.equal(markup('boardCount'), '2');
+assert.doesNotMatch(markup('board'), /Shared assignment/);
+elements.filterAll.onclick();
+assert.equal(elements.filterAll.getAttribute('aria-pressed'), 'true');
+assert.match(markup('board'), /Shared assignment/);
+elements.agentFilter.onclick();
+assert.equal(elements.agentFilter.hidden, true);
+assert.doesNotMatch(markup('board'), /Older DSH report/);
+for (const region of ['agents', 'flowRoot', 'flowNodes', 'board', 'agentFilter', 'quota', 'swarmBanner', 'codexModelSelect', 'dshModelError']) {
+  assert.doesNotMatch(markup(region), /<\/?script\b/i);
+}
+
+nextStatus = status;
+await sidecar.changeWorkspace(['file:///changed']);
+assert.deepEqual(JSON.parse(query().get('workspaces')), ['file:///changed']);
+const requestCount = statusRequests().length;
+intervals.get(3000)();
+await settle();
+assert.equal(statusRequests().length, requestCount + 1);
+now += 1000;
+intervals.get(1000)();
+assert.equal(timer.innerHTML, '1m6s');
+await elements.refresh.onclick();
+assert.equal(statusRequests().length, requestCount + 2);
+assert.equal(elements.refresh.classList.contains('spin'), true);
+[...timeouts.values()].find(({ delay }) => delay === 300).callback();
+assert.equal(elements.refresh.classList.contains('spin'), false);
+document.hidden = true;
+events.get('visibilitychange')();
+now += 1000;
+intervals.get(3000)();
+intervals.get(1000)();
+assert.equal(statusRequests().length, requestCount + 2, 'hidden sidecar skips polls');
+assert.equal(timer.innerHTML, '1m6s', 'hidden sidecar skips elapsed updates');
+context.window.sidecar = undefined;
+await load();
+assert.equal(query().get('conversationId'), 'url-fallback');
+for (const button of copyButtons) {
+  await button.fire('click');
+  assert.equal(button.classList.contains('copied'), true);
+  assert.equal(button.title, 'Copied');
+}
+assert.deepEqual(copied, ['/codex-worker', '/dsh-worker', '/swarm']);
+
+console.log('[PASS] Hub quotas, stats, preference queues, mixed SVG flow, board, visible polling, timers, and clipboard');
