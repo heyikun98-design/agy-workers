@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkerSelection } from '../lib/prefs.mjs';
-import { SWARM_RECEIPT_PROMPT_LINES, classifyWorkerOutput, captureSnapshotMeta, evaluateWorkerCompletion, evaluateLandingGate, formatGateTag } from './receipt-gate.mjs';
+import { SWARM_RECEIPT_PROMPT_LINES, redactCredentials, persistWorkerOutput, compactWorkerResult, outputReference, renderSwarmBatch, classifyWorkerOutput, captureSnapshotMeta, evaluateWorkerCompletion, evaluateLandingGate, formatGateTag } from './receipt-gate.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
@@ -127,6 +127,7 @@ function indexSwarm(data) {
 }
 
 function truncateText(text, maxChars, label) {
+  if (maxChars === Infinity) return String(text || '');
   const trimmed = (text || '').trim();
   if (trimmed.length <= maxChars) return trimmed;
   const outDir = join(tmpdir(), 'dsh-worker-logs');
@@ -193,7 +194,7 @@ function runSingleDsh({
       if (auth.baseUrl) env.DEEPSEEK_BASE_URL = auth.baseUrl;
       else delete env.DEEPSEEK_BASE_URL;
     }
-    const redact = (value) => auth.mode === 'api' ? String(value).split(auth.apiKey).join('[REDACTED]') : String(value);
+    const redact = value => redactCredentials(value, auth.mode === 'api' ? [auth.apiKey] : []);
     const child = spawn(dshBin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
 
     let rawStdout = '';
@@ -256,7 +257,7 @@ function runSingleDsh({
 
     child.on('error', (err) => {
       if (timer) clearTimeout(timer);
-      resolvePromise({ exitCode: 1, elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1), stdout: '', stderrTail: String(err.message || err), sessionId: resolvedSessionId, usage, timedOut: false });
+      resolvePromise({ exitCode: 1, elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1), stdout: '', stderrTail: redact(err.message || err), sessionId: resolvedSessionId, usage, timedOut: false });
     });
 
     child.on('close', (code) => {
@@ -264,7 +265,7 @@ function runSingleDsh({
       if (lineBuf.trim()) handleJsonLine(lineBuf);
       const errLines = stderr.trim().split('\n').filter(Boolean);
       if (finalError) errLines.push(finalError);
-      const outputText = finalText || textChunks.join('') || (code === 0 ? '' : rawStdout);
+      const outputText = redact(finalText || textChunks.join('') || (code === 0 ? '' : rawStdout));
       const effectiveCode = timedOut ? 124 : (finalError && (code ?? 0) === 0 ? 1 : (code ?? 1));
       const classified = classifyWorkerOutput(outputText);
       const blocked = effectiveCode === 0 && !timedOut ? classified : { blocked: false };
@@ -289,8 +290,8 @@ function runSingleDsh({
 }
 
 function recordWorkerCompletion(worker, result) {
-  worker.receipt = result.receipt || null;
-  worker.receiptOutcome = result.receiptOutcome || '';
+  worker.receipt = result.receipt || classifyWorkerOutput('').receipt;
+  worker.receiptOutcome = result.receiptOutcome || 'missing';
   worker.completionSnapshot = null;
   worker.previewSnapshot = null;
   let snapshotFailed = false;
@@ -379,7 +380,7 @@ function saveSwarmWorker(file, name, workerData) {
   });
 }
 function postToBoard(boardFile, author, text) {
-  const body = String(text || '').trim();
+  const body = redactCredentials(text).trim();
   if (!body) return;
   withDirLock(`${boardFile}.lock`, () => appendFileSync(boardFile, `\n### [${nowIso()}] @${author}\n${body}\n`, 'utf8'));
 }
@@ -398,10 +399,7 @@ function recentBoardTail(content, maxEntries = 3) {
   const older = entries.length - recent.length;
   return `${older > 0 ? `(+${older} older entries)\n\n` : ''}${recent.join('\n\n')}`;
 }
-function boardReceipt(text, summaryLine) {
-  const body = String(text || '').trim();
-  return summaryLine ? `${body}\n\ndiffstat: ${summaryLine}` : body;
-}
+
 function git(cwd, args, options = {}) {
   return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], ...options });
 }
@@ -530,7 +528,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       cwd: taskCwd,
       worktreePath,
       baseSha, worktreeCreatedAt: worktreePath ? Date.now() : null, wakeCount: 0, landReceipt: null,
-      runAttempt: 1, receipt: null, receiptOutcome: '', completionSnapshot: null, previewSnapshot: null,
+      executionId: randomUUID().replaceAll('-', '').slice(0, 12), outputPath: '', outputError: undefined, runAttempt: 1, receipt: null, receiptOutcome: '', completionSnapshot: null, previewSnapshot: null,
       landEligible: false, landBlockReasons: ['worker_running'],
       state: 'working',
       pid: process.pid,
@@ -570,7 +568,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
         patches,
         addDirs,
         timeoutSec: w.timeout,
-        maxChars: w.maxChars,
+        maxChars: Infinity,
         label: w.name,
         onProgress: ({ sessionId, usage }) => {
           const cur = ctx.data.workers[w.name];
@@ -591,13 +589,14 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       cur.pid = null;
       cur.elapsedSec = res.elapsedSec;
       cur.finishedAt = Date.now();
+      persistWorkerOutput(ctx.dir, cur, res);
       recordWorkerCompletion(cur, res);
       const diff = w.workspace === 'share' ? getGitDiffStat(w.taskCwd) : { diffStat: '', diffStatSummary: '' };
       cur.diffStat = diff.diffStat;
       saveSwarmWorker(ctx.file, w.name, cur);
 
-      postToBoard(ctx.boardFile, w.name, boardReceipt(res.stdout || (res.exitCode !== 0 ? `[FAILED ${res.exitCode}] ${res.stderrTail}` : '(no output)'), diff.diffStatSummary));
-      results[idx] = { ...w, ...res, diffStat: cur.diffStat, sessionId: cur.sessionId, landEligible: cur.landEligible, landBlockReasons: cur.landBlockReasons };
+      postToBoard(ctx.boardFile, w.name, compactWorkerResult(cur, res, diff.diffStatSummary));
+      results[idx] = { ...w, ...res, diffStatSummary: diff.diffStatSummary, diffStat: cur.diffStat, sessionId: cur.sessionId, landEligible: cur.landEligible, landBlockReasons: cur.landBlockReasons };
     }
   }
 
@@ -611,6 +610,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
     if (!ok) anyFailed = true;
     lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.tier}/${r.effort}, ${r.workspace}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
     if (r.stdout) lines.push(r.stdout);
+    lines.push(outputReference(r));
     if (r.workspace === 'share' && !r.landEligible) lines.push(`Gate: INELIGIBLE (${r.landBlockReasons.join(', ')})`);
     if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
     if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
@@ -740,7 +740,7 @@ async function handleSwarm(argv) {
       const clean = killSwarmWorkers(ctx, { all: true, force: false });
       header.push(`Cleanup: ${clean.killed.length ? `killed ${clean.killed.join(', ')}` : 'none'}${clean.failed ? ' (dirty/unlanded worktrees preserved)' : ''}`);
     }
-    console.log([...header, ...out.lines].join('\n'));
+    console.log(renderSwarmBatch([...header, ...out.lines].join('\n'), out.results, ctx, header.join('\n')));
     if (out.anyFailed) process.exit(1);
     return;
   }
@@ -795,7 +795,7 @@ async function handleSwarm(argv) {
 
   if (action === 'add') {
     const out = await runSwarmAdd(ctx, opts);
-    console.log([`## DSH Swarm Add (${out.results.length} workers, concurrency=${out.count})`, ...out.lines].join('\n'));
+    console.log(renderSwarmBatch([`## DSH Swarm Add (${out.results.length} workers, concurrency=${out.count})`, ...out.lines].join('\n'), out.results, ctx));
     if (out.anyFailed) process.exit(1);
     return;
   }
@@ -838,6 +838,9 @@ async function handleSwarm(argv) {
         const startWake = () => {
           const latestWorker = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
           if (!latestWorker || latestWorker.state === 'killed' || latestWorker.state === 'working') throw new Error(`Worker @${w.name} is no longer available for wake.`);
+          w.executionId = latestWorker.executionId || randomUUID().replaceAll('-', '').slice(0, 12);
+          w.outputPath = '';
+          w.outputError = undefined;
           w.runAttempt = latestWorker.runAttempt;
           w.landReceipt = latestWorker.landReceipt;
           w.state = 'working';
@@ -876,7 +879,7 @@ async function handleSwarm(argv) {
           patches,
           addDirs: [...new Set([dirname(ctx.boardFile), ...(w.mode !== 'read-only' ? [ctx.dir] : [])])],
           timeoutSec: t.timeout || opts.timeout,
-          maxChars: t.maxChars || opts.maxChars,
+          maxChars: Infinity,
           label: w.name,
           onProgress: ({ sessionId, usage }) => {
             w.sessionId = sessionId || w.sessionId;
@@ -893,13 +896,14 @@ async function handleSwarm(argv) {
         w.pid = null;
         w.elapsedSec = res.elapsedSec;
         w.finishedAt = Date.now();
+        persistWorkerOutput(ctx.dir, w, res);
         recordWorkerCompletion(w, res);
         const diff = w.workspace === 'share' ? getGitDiffStat(w.cwd) : { diffStat: '', diffStatSummary: '' };
         w.diffStat = diff.diffStat;
         saveSwarmWorker(ctx.file, w.name, w);
 
-        postToBoard(ctx.boardFile, w.name, boardReceipt(res.stdout || `[FAILED ${res.exitCode}] ${res.stderrTail}`, diff.diffStatSummary));
-        results[idx] = { name: w.name, tier, effort, ...res, diffStat: w.diffStat, workspace: w.workspace, landEligible: w.landEligible, landBlockReasons: w.landBlockReasons };
+        postToBoard(ctx.boardFile, w.name, compactWorkerResult(w, res, diff.diffStatSummary));
+        results[idx] = { name: w.name, tier, effort, ...res, diffStatSummary: diff.diffStatSummary, diffStat: w.diffStat, workspace: w.workspace, landEligible: w.landEligible, landBlockReasons: w.landBlockReasons };
       }
     }
 
@@ -911,11 +915,12 @@ async function handleSwarm(argv) {
       if (!ok) anyFailed = true;
       lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.elapsedSec}s, ${formatUsage(r.usage)})`);
       if (r.stdout) lines.push(r.stdout);
+      lines.push(outputReference(r));
       if (r.workspace === 'share' && !r.landEligible) lines.push(`Gate: INELIGIBLE (${r.landBlockReasons.join(', ')})`);
       if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
       if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
     }
-    console.log(lines.join('\n'));
+    console.log(renderSwarmBatch(lines.join('\n'), results, ctx));
     if (anyFailed) process.exit(1);
     return;
   }

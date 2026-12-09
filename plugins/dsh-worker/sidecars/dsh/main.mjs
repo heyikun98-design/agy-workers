@@ -168,6 +168,26 @@ function coordinatorFor(conversationId, appDataDirs) {
   }
   return null;
 }
+function summarizeBoardBody(body, isCoordinator) {
+  const cleaned = body.replace(/\*\*/g, '').replace(/`/g, '').replace(/^[ \t]*(?:[-•]|\d+\.)[ \t]+/gm, '').replace(/^\s*结果\s*[:：]\s*/, '');
+  const flattened = cleaned.replace(/\s+/g, ' ').trim();
+  const structured = !isCoordinator && (
+    /(?:^|\n)\s*(?:Output:|Output-Error:|diffstat:|status:\s)/i.test(cleaned) ||
+    /^```ya?ml\b/i.test(body.trim())
+  );
+  let headline = flattened;
+  if (structured) {
+    const first = body.split(/\r?\n/)
+      .filter(line => !/^\s*```/.test(line))
+      .map(line => line.replace(/\*\*/g, '').replace(/`/g, '').replace(/^[ \t]*(?:[-•]|\d+\.)[ \t]+/, '').replace(/^\s*结果\s*[:：]\s*/, '').replace(/\s+/g, ' ').trim())
+      .find(Boolean);
+    headline = first || flattened;
+  }
+  const summary = headline.length > 84 ? `${headline.slice(0, 83)}…` : headline;
+  const activitySummary = headline.length > 96 ? `${headline.slice(0, 95)}…` : headline;
+  return { summary, activitySummary, hasMore: body.length > summary.length + 10 || (body.includes('\n') && body.length > summary.length) };
+}
+
 function readLatestSwarm(swarmsDir, conversationId, appDataDirs) {
   try {
     let data, dir;
@@ -213,9 +233,7 @@ function readLatestSwarm(swarmsDir, conversationId, appDataDirs) {
           if (isCoordinator) body = body.slice(assignment[0].length);
         }
         body = body.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim().slice(0, 1600);
-        const clean = body.replace(/\*\*/g, '').replace(/`/g, '').replace(/^\s*(?:[-•]\s+|\d+\.\s+)/gm, '').replace(/^结果[：:]\s*/, '').replace(/\s+/g, ' ').trim();
-        const summary = clean.length > 84 ? clean.slice(0, 83) + '…' : clean;
-        const activitySummary = clean.length > 96 ? clean.slice(0, 95) + '…' : clean;
+        const { summary, activitySummary, hasMore } = summarizeBoardBody(body, isCoordinator);
         if (target) {
           const task = isCoordinator ? activitySummary : activitySummary.replace(/^@[^\s:(]+(?:\s*\([^\n]*?\))?\s*[:：]\s*/, '').slice(0, 96);
           activity[target] = { ...activity[target], dispatchedBy: author, currentTask: task };
@@ -225,7 +243,7 @@ function readLatestSwarm(swarmsDir, conversationId, appDataDirs) {
           id: `${key}:${occurrence}`,
           time: formatLocalTime(fullTime),
           fullTime, author, isCoordinator, target: isCoordinator ? target : null, agentId: isCoordinator ? target : author, summary, body,
-          hasMore: body.length > summary.length + 10,
+          hasMore,
           head: `${fullTime} · @${author}`
         };
       });

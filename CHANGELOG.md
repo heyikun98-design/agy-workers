@@ -4,6 +4,17 @@ Notable changes to agy-workers are recorded here.
 
 ## [Unreleased]
 
+- Phase 1: make swarm staffing elastic from 1 to N, defaulting to one closed-loop worker and adding a read-only diagnostic checkpoint only when direct writes would cross unclear scope, authority, or cross-worker interface boundaries; judge independence by shared mutable resources, not file paths alone.
+- Phase 1: choose effort from three observable complexity signals (diagnostic ambiguity, invariant/concurrency complexity, cross-module contract coupling), clarify unclear acceptance criteria instead of guessing with a stronger model, and restrict dsh flash/low to narrow, directly verifiable read-only lookup, search, and log location.
+- Phase 1: recover by blocker type (requirements, environment or permissions, quota/429, timeout, reasoning deadlock), allow at most one autonomous rework, and do not reset that cap after an engine switch or new session.
+- Phase 1: enable cross-engine collaboration only with explicit user authorization, and separate compact receipt summaries from raw evidence, which downstream readers open directly by file/line reference or output path.
+
+- Phase 2: redact credentials before both engines classify, persist, print, or post output, using syntax-neutral `REDACTED` markers that preserve YAML, JSON, and code fences.
+- Phase 2: persist each completed swarm worker output with exclusive creation at `<swarmDir>/outputs/<name>-<executionId>-a<n>.md`, so same-name re-add and wake cannot overwrite earlier results; report `outputError` instead of returning a false path.
+- Phase 2: enforce an 8,000-character cap on whole-batch swarm stdout, fall back to a bounded compact index, and write `<swarmDir>/outputs/batch-<id>.md` when the index still exceeds the cap.
+- Phase 2: keep board completion posts compact with a one-line status headline and a plain `Output:`/`Output-Error:` line, and protect both sidecar summaries from letting multi-line receipt content displace that headline.
+- Phase 2: align the read-only file-state fields `state`, `executionId`, `runAttempt`, `receiptOutcome`, `landEligible`, `outputPath`, `updatedAt`, and `usage` across both engines for external visualization.
+
 - Upgrade both `codex-worker` and `dsh-worker` sidecars with Swarm-style delegation flow, live activity cards, board agent filtering, and collapsible model controls.
 - Add explicit Codex model selection (`--model` / JSON `model`, wake/resume inheritance) and a cached-model selector in the Codex sidecar with persisted overrides; document `dsh` model-selection limitations.
 - Add a bilingual AI setup entry point, an acceptance playbook, and reusable rules and Codex profile guidance.

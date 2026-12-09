@@ -1526,6 +1526,153 @@ process.exit(result.status ?? 1);
   }
 }
 
+async function testPhaseTwoOutputs() {
+  console.log('\n=== Phase 2 output matrix (both engines) ===');
+  for (const [engine, dispatch, homeKey, main] of [['codex', CODEX_DISPATCH, 'CODEX_HOME', CODEX_MAIN], ['dsh', DSH_DISPATCH, 'DSH_HOME', DSH_MAIN]]) {
+    const tmp = mkdtempSync(join(tmpdir(), `phase2-${engine}-`));
+    try {
+      const { repo } = initTempGitRepo(tmp);
+      const home = join(tmp, 'home'), fake = join(tmp, 'fake-worker');
+      const secret = 'sk-phase2Secret123456789';
+      const pass = 'status: PASS\nscope_compliance: PASS\nchanged_files: []\nchecks_passed: [unit]\nchecks_failed: []\nblockers: []';
+      writeFileSync(fake, `#!/usr/bin/env node
+const fs = require('node:fs');
+const codex = process.env.P2_ENGINE === 'codex';
+console.log(JSON.stringify(codex ? {type:'thread.started',thread_id:'phase2-session'} : {type:'session',sessionId:'phase2-session'}));
+if (process.env.P2_EDIT) fs.writeFileSync('keep.txt', 'phase2 update\\n');
+console.log(JSON.stringify(codex ? {type:'item.completed',item:{type:'agent_message',text:process.env.P2_TEXT}} : {type:'final',text:process.env.P2_TEXT}));
+if (process.env.P2_STDERR) console.error(process.env.P2_STDERR);
+if (process.env.P2_TIMEOUT) setTimeout(() => {}, 30000);
+else process.exit(Number(process.env.P2_EXIT || 0));
+`);
+      chmodSync(fake, 0o755);
+      const env = { [homeKey]: home, CODEX_BIN: fake, DSH_BIN: fake, CODEX_SANDBOX_EXEC_BIN: '/usr/bin/true', P2_ENGINE: engine, P2_TEXT: pass, P2_SHORT_TOKEN: 'pass', P2_ZERO_SECRET: '0', P2_ONE_API_KEY: '1', TMPDIR: tmp };
+      const call = (args, input, extra = {}) => run('node', [dispatch, ...args], { cwd: repo, env: { ...env, ...extra }, input });
+      const ok = r => assert.equal(r.code, 0, `${engine}: ${r.stdout}\n${r.stderr}`);
+      const init = call(['swarm', 'init', '--cwd', repo, '--title', 'Phase 2']); ok(init);
+      const sid = init.stdout.match(/swarm:\s+(\S+)/i)[1];
+      const dir = join(home, 'swarms', sid), sf = join(dir, 'swarm.json');
+      const state = () => JSON.parse(readFileSync(sf, 'utf8')).workers;
+      const add = (names, text = pass, extra = {}, workspace = 'inherit') => call(['swarm', 'add', '--swarm', sid, '--concurrency', '8', '-'], JSON.stringify(names.map(name => ({ name, workspace, brief: 'Verify output contract', timeout: extra.P2_TIMEOUT ? 2 : 30 }))), { P2_TEXT: text, ...extra });
+      const output = name => readFileSync(state()[name].outputPath, 'utf8');
+      const short = add(['one']); ok(short);
+      assert.ok(short.stdout.includes(pass), `${engine}: N=1 stays inline`);
+      assert.ok(short.stdout.length <= 8000);
+      const fields = ['state', 'executionId', 'runAttempt', 'receiptOutcome', 'landEligible', 'outputPath', 'updatedAt', 'usage'];
+      for (const key of fields) assert.ok(Object.hasOwn(state().one, key), `${engine}: ${key}`);
+      assert.equal(state().one.state, 'waiting');
+      assert.equal(state().one.receiptOutcome, 'pass');
+      assert.equal(state().one.landEligible, true);
+      assert.match(state().one.outputPath, /outputs\/one-[a-z0-9]+-a1\.md$/);
+      assert.equal(output('one'), pass);
+      const long = `Evidence ${secret}\n${'complete evidence 🧪 '.repeat(600)}\n${pass}`;
+      const gate = await import(`../plugins/${engine}-worker/bin/receipt-gate.mjs`);
+      const redacted = gate.redactCredentials(pass.replace('[unit]', '[sk-abc123:tail, ab12, abc12]'), ['ab12', 'abc12', 'PASS', 'true', 'null']);
+      assert.match(redacted, /checks_passed: \[REDACTED:tail, REDACTED, REDACTED\]/);
+      assert.equal(gate.parseWorkerReceipt(redacted).valid, true);
+      assert.match(redacted, /status: PASS/);
+      const auto = call(['swarm', 'run', '--cwd', repo, '--auto-kill', '-'], JSON.stringify([{ name: 'auto', workspace: 'inherit', brief: 'Verify cleanup header' }]), { P2_TEXT: long }); ok(auto);
+      assert.ok(auto.stdout.length <= 8000);
+      assert.match(auto.stdout, /Cleanup: killed auto/);
+      assert.match(auto.stdout, /Board:/);
+      assert.doesNotMatch(auto.stdout, /complete evidence/);
+      const prefix = `Board: ${'p'.repeat(9000)}\nCleanup: killed auto`;
+      for (const dirOverride of [dir, '/invalid/' + 'p'.repeat(9000)]) {
+        const bounded = gate.renderSwarmBatch(long, [{ name: 'one', exitCode: 0, outputPath: 'p'.repeat(9000) }], { dir: dirOverride, data: { workers: state() } }, prefix);
+        assert.ok(bounded.length + 1 <= 8000);
+        assert.match(bounded, /Cleanup: killed auto/);
+        assert.match(bounded, /Batch-Index(?:-Error)?:/);
+      }
+      const names = Array.from({ length: 8 }, (_, i) => `wide${i}`);
+      const wide = add(names, long); ok(wide);
+      assert.ok(wide.stdout.length <= 8000, `${engine}: N=8 stdout cap`);
+      for (const name of names) {
+        assert.ok(wide.stdout.includes(`Output: ${state()[name].outputPath}`));
+        assert.equal(output(name), long.replaceAll(secret, 'REDACTED'));
+      }
+      assert.equal(existsSync(join(tmp, `${engine}-worker-logs`)), false, 'swarm does not duplicate spill into tmp logs');
+      const hugeNames = Array.from({ length: 40 }, (_, i) => `huge${i}`);
+      const huge = add(hugeNames, long); ok(huge);
+      assert.ok(huge.stdout.length <= 8000);
+      assert.match(huge.stdout, /Workers: 40 \| waiting: 40 \| blocked: 0 \| failed: 0 \| eligible: 40/);
+      const batchPath = huge.stdout.match(/Batch-Index: (.+)/)?.[1];
+      assert.ok(batchPath?.startsWith(join(dir, 'outputs', 'batch-')));
+      const batch = readFileSync(batchPath, 'utf8');
+      for (const name of hugeNames) assert.ok(batch.includes(`Output: ${state()[name].outputPath}`));
+      const arrayText = pass.replace('[unit]', `[${Array.from({ length: 2500 }, (_, i) => `check${i}`).join(', ')}]`);
+      const array = add(['array'], arrayText); ok(array);
+      assert.ok(array.stdout.length <= 8000);
+      assert.equal(output('array'), arrayText);
+      assert.equal(state().array.receipt.checksPassed.length, 2500);
+      for (const [name, text, outcome, extra] of [
+        ['missing', 'Plain answer', 'missing', {}], ['invalid', 'status: UNKNOWN', 'invalid', {}],
+        ['failed', pass, 'pass', { P2_EXIT: '7', P2_STDERR: `failure ${secret}` }],
+        ['timeout', pass, 'pass', { P2_TIMEOUT: '1', P2_STDERR: `timeout ${secret}` }]
+      ]) {
+        const r = add([name], text, extra);
+        if (['failed', 'timeout'].includes(name)) { assert.notEqual(r.code, 0); assert.match(r.stdout, /\*\*Stderr:\*\*/); assert.match(r.stdout, /REDACTED/); }
+        else ok(r);
+        assert.equal(state()[name].receiptOutcome, outcome);
+        assert.equal(state()[name].landEligible, false);
+        assert.equal(output(name), text);
+        assert.ok(!r.stdout.includes(secret));
+      }
+      for (const [name, failed, blockers] of [
+        ['quoted', `"${secret}"`, '[]'], ['unquoted', secret, '[]'],
+        ['list', `\n  - ${secret}`, '[]'], ['blocker', '[]', `["${secret}"]`]
+      ]) {
+        const text = pass.replace('checks_failed: []', `checks_failed: ${failed}`).replace('blockers: []', `blockers: ${blockers}`);
+        const r = add([name], text, { P2_EDIT: '1' }, 'share'); ok(r);
+        const w = state()[name];
+        assert.equal(w.receipt.valid, true); assert.equal(w.receipt.status, 'PASS'); assert.equal(w.receipt.scopeCompliance, 'PASS');
+        assert.equal(w.receiptOutcome, name === 'blocker' ? 'blockers_present' : 'checks_failed');
+        assert.deepEqual(name === 'blocker' ? w.receipt.blockers : w.receipt.checksFailed, ['REDACTED']);
+        assert.equal(w.landEligible, false);
+        assert.notEqual(call(['swarm', 'land', '--swarm', sid, '--name', name, '--apply']).code, 0);
+        for (const body of [r.stdout, output(name), readFileSync(join(dir, 'board.md'), 'utf8')]) assert.ok(!body.includes(secret));
+      }
+      const first = state().one, firstBody = output('one');
+      ok(call(['swarm', 'wake', '--swarm', sid, '--name', 'one', '-m', 'Continue']));
+      const second = state().one;
+      assert.equal(second.executionId, first.executionId); assert.equal(second.runAttempt, 2);
+      assert.notEqual(second.outputPath, first.outputPath);
+      assert.equal(readFileSync(first.outputPath, 'utf8'), firstBody);
+      ok(call(['swarm', 'kill', '--swarm', sid, '--name', 'one']));
+      ok(add(['one']));
+      assert.notEqual(state().one.executionId, first.executionId);
+      assert.notEqual(state().one.outputPath, first.outputPath);
+      const retained = [first.outputPath, second.outputPath, state().one.outputPath, batchPath];
+      ok(call(['swarm', 'kill', '--swarm', sid, '--all', '--force']));
+      ok(call(['swarm', 'prune', '--swarm', sid]));
+      for (const path of retained) assert.ok(existsSync(path), `retained ${path}`);
+      const initBad = call(['swarm', 'init', '--cwd', repo, '--title', 'Output failure']); ok(initBad);
+      const badSid = initBad.stdout.match(/swarm:\s+(\S+)/i)[1], badDir = join(home, 'swarms', badSid);
+      writeFileSync(join(badDir, 'outputs'), 'occupied'); chmodSync(join(badDir, 'outputs'), 0o444);
+      const bad = call(['swarm', 'add', '--swarm', badSid, '-'], JSON.stringify([{ name: 'bad', workspace: 'share', brief: 'Verify output failure' }]), { P2_EDIT: '1' }); ok(bad);
+      assert.match(bad.stdout, /Output-Error:/); assert.doesNotMatch(bad.stdout, /^Output: /m);
+      const w = JSON.parse(readFileSync(join(badDir, 'swarm.json'), 'utf8')).workers.bad;
+      assert.equal(w.outputPath, ''); assert.equal(w.state, 'waiting'); assert.equal(w.receiptOutcome, 'pass'); assert.equal(w.receipt.valid, true); assert.equal(w.landEligible, true);
+      ok(call(['swarm', 'land', '--swarm', badSid, '--name', 'bad', '--apply']));
+      // Exercise the real sidecar projection, including preservation of full body.
+      const uiHome = join(tmp, 'ui'), uiDir = join(uiHome, 'swarms', 'headline'); mkdirSync(uiDir, { recursive: true });
+      writeFileSync(join(uiDir, 'swarm.json'), JSON.stringify({ swarmId: 'headline', conversationId: 'headline', cwd: repo, workers: { reporter: { name: 'reporter', state: 'waiting', updatedAt: Date.now() } } }));
+      const sidecar = await import(main);
+      for (const body of ['\nstatus: PASS | ' + 'x'.repeat(120) + '\nOutput: /example/result.md\nchecks_failed: []', '```yaml\nstatus: PASS\nchecks_failed: []\n```', 'Historical first\nHistorical second']) {
+        writeFileSync(join(uiDir, 'board.md'), `### [2026-12-09 08:00:00] @reporter\n${body}\n`);
+        const view = await sidecar.getStatus({ conversationId: 'headline' }, engine === 'codex' ? { codexHome: uiHome, appDataDirs: [] } : { dshHome: uiHome, appDataDirs: [], apiKey: null });
+        const post = view.allBoardPosts[0], agent = view.displayedAgents.find(a => a.id === 'reporter');
+        assert.equal(post.body, body.trim());
+        const headline = body.startsWith('Historical') ? 'Historical first Historical second' : body.split('\n').find(l => l.trim() && !l.startsWith('```'));
+        assert.equal(post.summary, headline.length > 84 ? headline.slice(0, 83) + '…' : headline);
+        assert.equal(agent.lastReport, headline.length > 96 ? headline.slice(0, 95) + '…' : headline);
+        assert.ok(post.summary.length <= 84); assert.ok(agent.lastReport.length <= 96);
+        if (!body.startsWith('Historical')) assert.equal(post.hasMore, true);
+      }
+      console.log(`  [PASS] ${engine}: Phase 2 persistence, caps, receipts, redaction, lifecycle and headlines`);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  }
+}
+
 async function main() {
   // The suite uses fake workers; keep unrelated tests independent of the host Seatbelt.
   process.env.CODEX_SANDBOX_EXEC_BIN = '/usr/bin/true';
@@ -1535,6 +1682,7 @@ async function main() {
   }
   console.log('[PASS] node --check passed on all 4 .mjs files');
 
+  await testPhaseTwoOutputs();
   await testReceiptAndLandingGate();
   await testSwarmSidecarContract();
   await testCodexModelPreferences();

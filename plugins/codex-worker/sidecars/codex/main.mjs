@@ -51,6 +51,26 @@ function formatRemainingQuota(q, now) {
   return { remaining, label: delay ? `剩余 ${remaining}% (${delay}后重置)` : `剩余 ${remaining}%`, resetDelay: delay };
 }
 
+function summarizeBoardBody(body, isCoordinator) {
+  const cleaned = body.replace(/\*\*/g, '').replace(/`/g, '').replace(/^[ \t]*(?:[-•]|\d+\.)[ \t]+/gm, '').replace(/^\s*结果\s*[:：]\s*/, '');
+  const flattened = cleaned.replace(/\s+/g, ' ').trim();
+  const structured = !isCoordinator && (
+    /(?:^|\n)\s*(?:Output:|Output-Error:|diffstat:|status:\s)/i.test(cleaned) ||
+    /^```ya?ml\b/i.test(body.trim())
+  );
+  let headline = flattened;
+  if (structured) {
+    const first = body.split(/\r?\n/)
+      .filter(line => !/^\s*```/.test(line))
+      .map(line => line.replace(/\*\*/g, '').replace(/`/g, '').replace(/^[ \t]*(?:[-•]|\d+\.)[ \t]+/, '').replace(/^\s*结果\s*[:：]\s*/, '').replace(/\s+/g, ' ').trim())
+      .find(Boolean);
+    headline = first || flattened;
+  }
+  const summary = headline.length > 84 ? `${headline.slice(0, 83)}…` : headline;
+  const activitySummary = headline.length > 96 ? `${headline.slice(0, 95)}…` : headline;
+  return { summary, activitySummary, hasMore: body.length > summary.length + 10 || (body.includes('\n') && body.length > summary.length) };
+}
+
 function readSwarm(data, swarmsDir) {
   try {
     const dir = join(swarmsDir, data.swarmId);
@@ -78,23 +98,21 @@ function readSwarm(data, swarmsDir) {
           }
         }
         const body = text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim().slice(0, 1600);
-        const summaryText = body.replace(/\*\*/g, '').replace(/`/g, '').replace(/^[ \t]*(?:[-•]|\d+\.)[ \t]+/gm, '').replace(/^\s*结果\s*[:：]\s*/, '').replace(/\s+/g, ' ').trim();
-        const summary = summaryText.length > 84 ? `${summaryText.slice(0, 83)}…` : summaryText;
+        const { summary, hasMore } = summarizeBoardBody(body, isCoordinator);
         return {
           id: `${key}|${occurrence}`,
           time: formatLocalTime(fullTime),
           fullTime, author, isCoordinator, target, agentId: isCoordinator ? target : author, summary, body,
-          hasMore: body.length > summary.length + 10,
+          hasMore,
           head: `${fullTime} · @${author}`
         };
       });
       for (const post of posts) {
         if (!post.agentId) continue;
         const item = activity.get(post.agentId) || {};
-        const summary = post.body.replace(/\*\*/g, '').replace(/`/g, '').replace(/^[ \t]*(?:[-•]|\d+\.)[ \t]+/gm, '').replace(/^\s*结果\s*[:：]\s*/, '').replace(/\s+/g, ' ').trim();
-        const brief = summary.length > 96 ? `${summary.slice(0, 95)}…` : summary;
-        if (post.isCoordinator) { item.dispatchedBy = post.author; item.currentTask = brief; }
-        else item.lastReport = brief;
+        const { activitySummary } = summarizeBoardBody(post.body, post.isCoordinator);
+        if (post.isCoordinator) { item.dispatchedBy = post.author; item.currentTask = activitySummary; }
+        else item.lastReport = activitySummary;
         activity.set(post.agentId, item);
       }
       allBoardPosts = posts.reverse();

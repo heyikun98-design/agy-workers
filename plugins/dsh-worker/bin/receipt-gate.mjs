@@ -1,5 +1,8 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 // Dependency-free receipt and snapshot contract shared by both dispatchers.
-export const SWARM_RECEIPT_PROMPT_LINES = ['完成后请附结构化回执（YAML 键值，控制在 15 行内，不要执行 git commit）：', 'status: PASS | PARTIAL | BLOCKED', 'changed_files: []', 'scope_compliance: PASS | FAIL | N/A', 'checks_passed: []', 'checks_failed: []', 'checks_not_run: []', 'blockers: []'];
+export const SWARM_RECEIPT_PROMPT_LINES = ['常规任务只输出回执；仅在明确要求或支撑关键决策所必需时，在回执前附简明发现，优先引用既有文件/行号而非复述全文。末尾附一个 fenced YAML 回执。', '完成后请附结构化回执（YAML 键值，控制在 15 行内，不要执行 git commit）：', 'status: PASS | PARTIAL | BLOCKED', 'changed_files: []', 'scope_compliance: PASS | FAIL | N/A', 'checks_passed: []', 'checks_failed: []', 'checks_not_run: []', 'blockers: []'];
 const fields = { changed_files: 'changedFiles', checks_executed: 'checksExecuted', checks_passed: 'checksPassed', checks_failed: 'checksFailed', checks_not_run: 'checksNotRun', remaining_risks: 'remainingRisks', blockers: 'blockers' };
 const scalar = s => s.trim().replace(/^(['"])(.*)\1$/, '$2');
 function list(value) {
@@ -55,7 +58,7 @@ export function parseWorkerReceipt(stdout) {
   return result;
 }
 export function classifyWorkerOutput(stdout) {
-  const receipt = parseWorkerReceipt(stdout);
+  const receipt = parseWorkerReceipt(redactCredentials(stdout));
   const blockedReason = (receipt.status === 'BLOCKED' || receipt.reportedBlocked) ? 'worker_reported_blocked' : receipt.nestedSandbox ? 'nested_sandbox' : undefined;
   const outcome = blockedReason ? 'blocked' : !receipt.present ? 'missing' : !receipt.valid ? 'invalid' : receipt.status === 'PARTIAL' ? 'partial' : receipt.scopeCompliance === 'FAIL' ? 'scope_fail' : receipt.checksFailed.length ? 'checks_failed' : receipt.blockers.length ? 'blockers_present' : 'pass';
   return { receipt, blocked: Boolean(blockedReason), blockedReason, outcome };
@@ -109,4 +112,86 @@ export function formatGateTag(worker, liveSnapshot = null) {
   const gate = evaluateWorkerCompletion(worker || {});
   const reasons = [...new Set([...gate.reasons, ...(worker?.landBlockReasons || [])])];
   return gate.eligible && !reasons.length ? 'eligible' : `blocked(${reasons.join(', ')})`;
+}
+
+
+// Best-effort credential redaction. Never consume structural punctuation or whitespace.
+export function redactCredentials(value, extraSecrets = []) {
+  let text = String(value ?? '');
+  const secrets = [...extraSecrets.map(value => String(value ?? '').trim()).filter(value => value.length >= 4).map(value => ({ value, minTokenLength: 4 })),
+    ...Object.entries(process.env)
+      .filter(([key]) => /(?:API_?KEY|TOKEN|SECRET|PASSWORD|AUTHORIZATION)$/i.test(key))
+      .map(([, value]) => value.trim()).filter(value => value.length >= 8).map(value => ({ value, minTokenLength: 6 }))];
+  const redactBody = text => {
+    for (const { value: secret, minTokenLength } of secrets.sort((a, b) => b.value.length - a.value.length)) {
+      // Unusual secrets containing syntax are redacted token-by-token to preserve YAML.
+      for (const token of String(secret).match(/[A-Za-z0-9_./+=@%-]+/g) || []) {
+        if (token.length < minTokenLength || /^(?:PASS|PARTIAL|BLOCKED|FAIL|N\/A|true|false|null)$/i.test(token)) continue;
+        const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        text = text.replace(new RegExp(escaped + '(?![ \t]*:)', 'g'), 'REDACTED');
+      }
+    }
+    return text.replace(/\b(?:sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+)(?![A-Za-z0-9_-])/g, 'REDACTED')
+      .replace(/\b(Bearer[ \t]+)[A-Za-z0-9._~+\/-]+=*/gi, '$1REDACTED');
+  };
+  return text.split(/(\r?\n)/).map(line => {
+    const key = line.match(/^(\s*[a-z_][\w-]*\s*:)(.*)$/i);
+    return key ? key[1] + redactBody(key[2]) : redactBody(line);
+  }).join('');
+}
+const compactLine = (value, limit = 240) => redactCredentials(value).replace(/[\r\n\t]+/g, ' ').slice(0, limit);
+export function outputReference(result) {
+  return result.outputPath ? `Output: ${result.outputPath}` : `Output-Error: ${compactLine(result.outputError || 'output unavailable')}`;
+}
+export function persistWorkerOutput(dir, worker, result) {
+  worker.executionId ||= randomUUID().replaceAll('-', '').slice(0, 12);
+  result.stdout = redactCredentials(result.stdout);
+  result.stderrTail = redactCredentials(result.stderrTail);
+  result.outputPath = '';
+  delete result.outputError;
+  try {
+    const outputs = resolve(dir, 'outputs');
+    mkdirSync(outputs, { recursive: true });
+    const path = resolve(outputs, `${worker.name}-${worker.executionId}-a${worker.runAttempt}.md`);
+    writeFileSync(path, result.stdout, { encoding: 'utf8', flag: 'wx' });
+    result.outputPath = path;
+  } catch (error) { result.outputError = compactLine(error.message); }
+  worker.outputPath = result.outputPath;
+  worker.outputError = undefined;
+  if (result.outputError) worker.outputError = result.outputError;
+  worker.updatedAt = Date.now();
+}
+export function compactWorkerResult(worker, result, diffSummary = '') {
+  const receipt = result.receipt || worker?.receipt;
+  const title = `status: ${result.blocked ? `BLOCKED(${result.exitCode})` : result.exitCode ? `FAIL(${result.exitCode})` : receipt?.status || 'MISSING'} | scope: ${receipt?.scopeCompliance || 'N/A'} | gate: ${formatGateTag(worker)}`;
+  const lines = [compactLine(title, 120), outputReference(result)];
+  lines.push(`receipt: ${compactLine(result.receiptOutcome || 'missing', 40)} | state: ${compactLine(worker?.state || 'failed', 30)}`);
+  if (receipt?.blockers?.length) lines.push(`blockers: ${compactLine(receipt.blockers.join('; '), 200)}`);
+  if (receipt?.checksFailed?.length) lines.push(`checks_failed: ${compactLine(receipt.checksFailed.join('; '), 200)}`);
+  if (diffSummary) lines.push(`diffstat: ${compactLine(diffSummary, 200)}`);
+  if (result.exitCode && result.stderrTail) lines.push(`stderr: ${compactLine(result.stderrTail, 200)}`);
+  return lines.join('\n');
+}
+export function renderSwarmBatch(inline, results, ctx, prefix = '') {
+  const text = redactCredentials(inline);
+  // Reserve console.log's final newline as part of the hard cap.
+  if (text.length < 8000) return text;
+  const index = results.map(r => `### @${compactLine(r.name, 100)}\n${compactWorkerResult(ctx.data.workers[r.name], r, r.diffStatSummary ?? String(r.diffStat || '').trim().split('\n').at(-1))}`).join('\n\n');
+  // Bound each header line separately so a long Board path cannot hide Cleanup.
+  const header = redactCredentials(prefix).split('\n').slice(0, 4).map(line => line.length > 512 ? line.slice(0, 511) + '…' : line).join('\n');
+  const withHeader = body => (header ? `${header}\n${body}` : body);
+  const compact = withHeader(index);
+  if (compact.length < 8000) return compact;
+  const waiting = results.filter(r => !r.blocked && r.exitCode === 0).length;
+  const blocked = results.filter(r => r.blocked).length;
+  const failed = results.length - waiting - blocked;
+  const eligible = results.filter(r => formatGateTag(ctx.data.workers[r.name]) === 'eligible').length;
+  const summary = `Workers: ${results.length} | waiting: ${waiting} | blocked: ${blocked} | failed: ${failed} | eligible: ${eligible}`;
+  try {
+    const dir = resolve(ctx.dir, 'outputs');
+    mkdirSync(dir, { recursive: true });
+    const path = resolve(dir, `batch-${randomUUID()}.md`);
+    writeFileSync(path, index, { encoding: 'utf8', flag: 'wx' });
+    return withHeader(`${summary}\nBatch-Index: ${path}`).slice(0, 7999);
+  } catch (error) { return withHeader(`${summary}\nBatch-Index-Error: ${compactLine(error.message)}`).slice(0, 7999); }
 }

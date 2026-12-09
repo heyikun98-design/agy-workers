@@ -117,9 +117,13 @@ Across three scenarios at `4f17032` (one run per group), the new Skill passed al
 
 ## Environment & Privacy
 
-Testing has primarily been on macOS. Worktree checkout can run Git checkout hooks. Tasks, board messages, patches, worktrees, and worker-provider requests may contain sensitive information. Truncated output is saved in full under the system temporary directory in `codex-worker-logs/` or `dsh-worker-logs/`; remove it when no longer needed.
+Testing has primarily been on macOS. Worktree checkout can run Git checkout hooks. Tasks, board messages, patches, worktrees, and worker-provider requests may contain sensitive information. In single mode, truncated output is saved in full under the system temporary directory in `codex-worker-logs/` or `dsh-worker-logs/`; remove it when no longer needed.
 
-Swarm state and boards default to `~/.codex/swarms/` and `~/.dsh/swarms/` (or their configured homes). Land or deliberately discard work and use `kill` before removing obsolete swarm directories; review shared boards stored elsewhere separately.
+In swarm mode, each worker's completed output is persisted at `<swarmDir>/outputs/<name>-<executionId>-a<n>.md`, using the execution ID and attempt number so that a same-name re-add or wake cannot overwrite an earlier result. When the whole batch's stdout would exceed the fixed 8,000-character cap, output switches to a bounded compact index; if that index still exceeds the cap, it is written to `<swarmDir>/outputs/batch-<id>.md`.
+
+Swarm state and boards default to `~/.codex/swarms/` and `~/.dsh/swarms/` (or their configured homes). Land or deliberately discard work and use `kill` before removing obsolete swarm directories; review shared boards stored elsewhere separately. `outputs/` survives `kill` and `prune` and is removed only when the swarm directory is explicitly deleted. Output text that references paths inside a worktree may become stale after that worktree is cleaned up. Replacing common credentials and keys with `REDACTED` is best-effort credential sanitation; it does not guarantee removal of all arbitrary sensitive content.
+
+For external visualization or desktop companions (such as pixel agents or status panels), the local worker state files (`codex-worker-state.json` / `dsh-worker-state.json`) and `swarms/<id>/swarm.json`, which are updated atomically, can be watched read-only. Core aligned swarm worker fields include `state`, `executionId`, `runAttempt`, `receiptOutcome`, `landEligible`, `outputPath`, `updatedAt`, and `usage` (top-level fields are aligned; token breakdowns inside `usage` retain each engine’s native format, such as `cachedInputTokens` versus `cacheReadTokens`/`steps`); no webhook or runtime coupling is required.
 
 ## Verification
 

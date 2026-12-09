@@ -117,9 +117,13 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
 
 ## 环境与隐私
 
-目前主要在 macOS 上测试。创建 worktree 时的 checkout 可能触发 Git checkout hooks。任务、留言板、补丁、worktree 和发送给 Worker 服务提供方的请求可能包含敏感信息。输出被截断时，完整文本保存在系统临时目录的 `codex-worker-logs/` 或 `dsh-worker-logs/` 下；不再需要时请删除。
+目前主要在 macOS 上测试。创建 worktree 时的 checkout 可能触发 Git checkout hooks。任务、留言板、补丁、worktree 和发送给 Worker 服务提供方的请求可能包含敏感信息。single 模式下，输出被截断时，完整文本保存在系统临时目录的 `codex-worker-logs/` 或 `dsh-worker-logs/` 下；不再需要时请删除。
 
-Swarm 状态和留言板默认保存在 `~/.codex/swarms/` 和 `~/.dsh/swarms/`（或相应的自定义 home）。删除过期 swarm 目录前，请先落地或明确放弃工作并用 `kill` 清理；另行检查保存在其他位置的共享留言板。
+swarm 模式下，每个子工完成后的输出会持久化到 `<swarmDir>/outputs/<name>-<executionId>-a<n>.md`，路径包含 execution ID 与尝试序号，因此同名重新 add 或 wake 不会覆写先前结果。当整批 stdout 超过固定 8,000 字符上限时，会切换为有界紧凑索引；若紧凑索引仍超限，则写入 `<swarmDir>/outputs/batch-<id>.md`。
+
+Swarm 状态和留言板默认保存在 `~/.codex/swarms/` 和 `~/.dsh/swarms/`（或相应的自定义 home）。删除过期 swarm 目录前，请先落地或明确放弃工作并用 `kill` 清理；另行检查保存在其他位置的共享留言板。`outputs/` 会跨 `kill` 与 `prune` 保留，仅随显式删除 swarm 目录一并清理。输出文本中若引用了 worktree 内部路径，在 worktree 清理后这些引用可能失效。对常见凭证/密钥的 `REDACTED` 替换属于 best-effort 凭证脱敏，不保证移除所有任意敏感内容。
+
+面向外部可视化或桌面伴侣扩展（如 pixel agents / 状态面板），可只读监听本地原子更新的 worker 状态文件（`codex-worker-state.json` / `dsh-worker-state.json`）与 `swarms/<id>/swarm.json`。核心对齐的 swarm Worker 字段包括 `state`、`executionId`、`runAttempt`、`receiptOutcome`、`landEligible`、`outputPath`、`updatedAt` 和 `usage`（仅顶层字段对齐；`usage` 内部 token 细分字段保持各引擎原生格式，如 `cachedInputTokens` 与 `cacheReadTokens`/`steps`）；无需 webhook 或运行时耦合。
 
 ## 验证
 
