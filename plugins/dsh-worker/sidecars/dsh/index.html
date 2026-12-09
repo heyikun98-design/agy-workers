@@ -285,11 +285,57 @@ function renderAgents() {
   // Centered Coordinator -> smooth bezier fan -> horizontal single-line node pills, with clean full-width summaries below.
   const live = currentAgents.filter(a => a.status === 'running').length;
   const dotOf = (a) => a.status === 'running' ? 'active' : ['fail', 'failed', 'error', 'blocked'].includes(a.status) ? 'fail' : ['ok', 'done', 'completed', 'success'].includes(a.status) ? 'done' : 'waiting';
-  const norm = (s) => String(s || '').replace(/…$/, '').replace(/\s+/g, ' ').trim();
-  const labelOf = (a) => String(a.title || a.id).replace(/^@/, '').trim();
+  const norm = (s) => String(s || '').trim().replace(/^@/, '').replace(/(?:…|\.{3})$/, '').replace(/\s+/g, ' ').trim();
+  const limit = (s, n = 120) => s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s;
+  const topicOf = (s) => String(s || '').trim()
+    .replace(/^(?:目标|任务|Task|Goal|Objective)[:：]\s*/i, '')
+    .replace(/^@[\w-]+[:：]\s*/, '')
+    .split(/。|；|;|\r?\n|\.\s/)[0]
+    .replace(/\*\*|`/g, '').replace(/[。.,，:：]+\s*$/, '').trim();
+  const compactBrief = (s, maxUnits = 24) => {
+    const chars = Array.from(s);
+    const units = (ch) => ch.codePointAt(0) > 127 ? 2 : 1;
+    if (chars.reduce((sum, ch) => sum + units(ch), 0) <= maxUnits) return s;
+    let brief = '', width = 0;
+    for (const ch of chars) {
+      if (width + units(ch) > maxUnits - 1) break;
+      brief += ch;
+      width += units(ch);
+    }
+    return brief.replace(/[\s，,、:：\-—/]+$/, '') + '…';
+  };
+  const textOf = (a) => {
+    const raw = String(a.title || a.id || '').trim();
+    const short = raw.replace(/^@/, '').trim();
+    const rawActivity = String(a.activityText || '').trim();
+    const candidate = norm(rawActivity);
+    const named = raw.startsWith('@') || /^[\w-]+$/.test(raw);
+    if (named) {
+      const activity = candidate && candidate !== norm(short) && !norm(short).startsWith(candidate) ? limit(candidate, 160) : '';
+      const briefSource = topicOf(a.currentTask || rawActivity || '');
+      const distinct = briefSource && norm(briefSource) !== norm(short);
+      return { name: short, activity, label: compactBrief(distinct ? briefSource : short, 24), tooltip: limit(distinct ? `${short} · ${briefSource}` : short), nameTitle: '' };
+    }
+    const role = raw.match(/\b(Worker\s+\d+)\s*[:：]\s*([^()（）]*)/i);
+    if (role) {
+      const roleName = role[1], roleTopic = topicOf(role[2]);
+      const activity = roleTopic || (candidate && candidate !== norm(short) && !norm(short).startsWith(candidate) ? limit(candidate, 160) : '');
+      return { name: roleName, activity, label: compactBrief(roleTopic || roleName, 24), tooltip: limit(roleTopic ? `${roleName} · ${roleTopic}` : roleName), nameTitle: '' };
+    }
+    const tag = raw.match(/^\[([^\]\n]+)\]\s*(.+)/);
+    if (tag) {
+      const tagName = tag[1].trim(), tagTopic = topicOf(tag[2]);
+      return { name: tagName, activity: tagTopic, label: compactBrief(tagTopic || tagName, 24), tooltip: limit(tagTopic ? `${tagName} · ${tagTopic}` : tagName), nameTitle: '' };
+    }
+    const topic = topicOf(raw);
+    const name = limit(topic || short);
+    const duplicate = [raw, short, topic, name].some(s => norm(s) === candidate || norm(s).startsWith(candidate));
+    const activity = candidate && !duplicate ? limit(candidate, 160) : '';
+    return { name, label: compactBrief(topic || short, 24), activity, nameTitle: name.length > 40 ? name : '', tooltip: limit(name + (activity ? ` · ${activity}` : '')) };
+  };
   const flowEl = $('flow');
   flowEl.hidden = !currentAgents.length;
-  const flowMarkup = currentAgents.length ? `<div class="root-wrap"><div class="root-node" title="${currentAgents.length} worker${currentAgents.length > 1 ? 's' : ''}${live ? ` · ${live} running` : ''}"><span class="flow-mark ${live ? 'live' : ''}"></span><span class="flow-root">Coordinator</span></div>${coordinator?.name ? `<div class="root-meta">${esc(coordinator.name)}${coordinator.effort ? ` · ${esc(coordinator.effort)}` : ''}</div>` : ''}</div><div class="flow-nodes-wrap"><div class="flow-nodes" style="--n:${currentAgents.length}">${currentAgents.map(a => `<button class="flow-node ${a.status === 'running' ? 'running' : ''}" data-agent="${esc(a.id)}" aria-pressed="${selectedAgent === a.id}" title="${esc(a.activityText || a.title || a.id)}"><span class="dot ${dotOf(a)}"></span><span class="flow-node-label">${esc(labelOf(a))}</span></button>`).join('')}</div></div>` : '';
+  const flowMarkup = currentAgents.length ? `<div class="root-wrap"><div class="root-node" title="${currentAgents.length} worker${currentAgents.length > 1 ? 's' : ''}${live ? ` · ${live} running` : ''}"><span class="flow-mark ${live ? 'live' : ''}"></span><span class="flow-root">Coordinator</span></div>${coordinator?.name ? `<div class="root-meta">${esc(coordinator.name)}${coordinator.effort ? ` · ${esc(coordinator.effort)}` : ''}</div>` : ''}</div><div class="flow-nodes-wrap"><div class="flow-nodes" style="--n:${currentAgents.length}">${currentAgents.map(a => `<button class="flow-node ${a.status === 'running' ? 'running' : ''}" data-agent="${esc(a.id)}" aria-pressed="${selectedAgent === a.id}" title="${esc(textOf(a).tooltip)}"><span class="dot ${dotOf(a)}"></span><span class="flow-node-label">${esc(textOf(a).label)}</span></button>`).join('')}</div></div>` : '';
   if (flowEl.querySelector) {
     let body = flowEl.querySelector('.flow-body');
     if (!body) { body = document.createElement('div'); body.className = 'flow-body'; flowEl.append(body); }
@@ -304,13 +350,11 @@ function renderAgents() {
     const total = u?.totalTokens ?? ((Number(u?.inputTokens) || 0) + (Number(u?.cacheReadTokens) || 0) + (Number(u?.outputTokens) || 0));
     const inputTokens = Number(u?.inputTokens) || 0, cacheReadTokens = Number(u?.cacheReadTokens) || 0;
     const cacheHitRate = inputTokens + cacheReadTokens > 0 ? Math.round(cacheReadTokens * 100 / (inputTokens + cacheReadTokens)) : null;
-    const name = labelOf(a);
-    const rawActivity = String(a.activityText || '').trim();
-    const activity = rawActivity && norm(rawActivity) !== norm(name) && !norm(name).startsWith(norm(rawActivity)) ? rawActivity : '';
+    const { name, activity, nameTitle } = textOf(a);
     const via = currentFlow.find(f => f.id === a.id)?.from;
     return `<div class="agent ${running ? 'running' : ''} ${selectedAgent === a.id ? 'selected' : ''}" role="button" tabindex="0" data-agent="${esc(a.id)}" aria-pressed="${selectedAgent === a.id}">
-      <div class="row"><span class="dot ${dotOf(a)}"></span><span class="name" title="${esc(a.title || a.id)}">${esc(name)}</span><span class="pill ${a.tier === 'pro' ? 'pro' : ''}">${esc(a.tier || 'flash')}/${esc(a.effort || 'high')}</span>${a.workspace ? `<span class="pill">${esc(a.workspace)}</span>` : ''}${via && via !== 'coordinator' ? `<span class="pill">via @${esc(via)}</span>` : ''}<span class="state-badge ${state}">${state}</span></div>
-      ${activity ? `<div class="activity" title="${esc(activity)}">${esc(activity)}</div>` : ''}
+      <div class="row"><span class="dot ${dotOf(a)}"></span><span class="name"${nameTitle ? ` title="${esc(nameTitle)}"` : ''}>${esc(name)}</span><span class="pill ${a.tier === 'pro' ? 'pro' : ''}">${esc(a.tier || 'flash')}/${esc(a.effort || 'high')}</span>${a.workspace ? `<span class="pill">${esc(a.workspace)}</span>` : ''}${via && via !== 'coordinator' ? `<span class="pill">via @${esc(via)}</span>` : ''}<span class="state-badge ${state}">${state}</span></div>
+      ${activity ? `<div class="activity">${esc(activity)}</div>` : ''}
       <div class="meta"><span title="${esc(tokDetail)}">${fmtTok(total)} tok</span>${cacheReadTokens > 0 ? `<span class="sep">·</span><span>${cacheHitRate}% cache</span>` : ''}${a.costCny > 0 ? `<span class="sep">·</span><span>${fmtCost(a.costCny)}</span>` : ''}${running && a.startedAt ? `<span class="sep">·</span><span data-started="${esc(a.startedAt)}"></span>` : a.elapsedSec != null && a.elapsedSec !== '' ? `<span class="sep">·</span><span>${fmtDuration(a.elapsedSec)}</span>` : ''}<span class="meta-status">${running ? '' : esc(ago(a.finishedAt || a.startedAt))}</span></div>
     </div>`;
   }).join('') : '<div class="empty">暂无运行记录。</div>';

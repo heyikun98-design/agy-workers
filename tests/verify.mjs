@@ -1202,7 +1202,7 @@ async function testSwarmSidecarContract() {
       assert.match(element('board').innerHTML, /old waiting assignment/);
 
       // Long single-worker titles must stay bounded in .flow-node-label and not duplicate into .activity.
-      const longTitle = 'Long single-worker task description (Worker 3: verify layout clamping, badge spacing, and duplicate summary suppression).';
+      const longTitle = 'Long single-worker task description to verify layout clamping, badge spacing, and duplicate summary suppression.';
       const agentVar = engine === 'codex' ? 'agents' : 'currentAgents';
       runInNewContext(`${agentVar} = [
         { id: 'rk-1', title: ${JSON.stringify(longTitle)}, activityText: ${JSON.stringify(longTitle.slice(0, 96))}, profile: 'default', model: 'gpt-5.4', tier: 'flash', effort: 'high', status: 'running' },
@@ -1214,6 +1214,61 @@ async function testSwarmSidecarContract() {
       assert.equal(agentCards.length, 2, `${engine}: renders both cards`);
       assert.doesNotMatch(agentCards[0], /class="activity"/, `${engine}: suppresses duplicate activityText for single worker`);
       assert.match(agentCards[1], /class="activity"[^>]*>Distinct board report</, `${engine}: keeps distinct swarm activityText`);
+
+      // Both sidecars separate compact flow briefs from card roles and independent reports.
+      const renderBrief = fields => {
+        const agent = { id: 'brief-case', profile: 'default', model: 'gpt-5.4', tier: 'flash', effort: 'high', status: 'running', ...fields };
+        runInNewContext(`${agentVar} = [${JSON.stringify(agent)}]; renderAgents();`, context);
+        const readField = (markup, className) => {
+          const match = markup.match(new RegExp(`<[^>]*\\bclass="${className}"[^>]*>([^<]*)<`));
+          return match ? { text: match[1], tag: match[0].slice(0, match[0].indexOf('>') + 1) } : null;
+        };
+        const card = element('agents').innerHTML;
+        const label = readField(element('flow').innerHTML, 'flow-node-label');
+        const name = readField(card, 'name');
+        const activity = readField(card, 'activity');
+        assert.ok(label, `${engine}: brief label exists`);
+        assert.ok(name, `${engine}: card name exists`);
+        assert.doesNotMatch(name.tag, /\btitle\s*=/i, `${engine}: card name has no title`);
+        if (activity) assert.doesNotMatch(activity.tag, /\btitle\s*=/i, `${engine}: activity has no title`);
+        return { label: label.text, name: name.text, activity: activity?.text };
+      };
+      const task = 'Audit config parser. Do not touch unrelated files.';
+      let brief = renderBrief({ title: '@worker-2', currentTask: task, activityText: task });
+      assert.equal(brief.label, 'Audit config parser', `${engine}: swarm flow shows task brief`);
+      assert.equal(brief.name, 'worker-2', `${engine}: swarm card shows worker name`);
+      brief = renderBrief({ title: '@worker-2', currentTask: task, activityText: 'Distinct board report' });
+      assert.equal(brief.label, 'Audit config parser', `${engine}: currentTask takes precedence over report`);
+      assert.equal(brief.name, 'worker-2');
+      assert.equal(brief.activity, 'Distinct board report', `${engine}: preserves independent report`);
+      brief = renderBrief({ title: '@worker-2' });
+      assert.equal(brief.label, 'worker-2', `${engine}: missing task falls back to worker name`);
+
+      const roleTitle = 'Read-only check (Worker 3: Inspect network rules and service startup). Do not modify files.';
+      brief = renderBrief({ title: roleTitle, activityText: roleTitle });
+      assert.match(brief.label, /^Inspect network rules.*…$/, `${engine}: compact English task brief`);
+      assert.doesNotMatch(brief.label, /Worker 3|Read-only|Do not modify/);
+      assert.equal(brief.name, 'Worker 3');
+      assert.equal(brief.activity, 'Inspect network rules and service startup');
+
+      brief = renderBrief({ title: '只读核查（Worker 4: 多模块配置同步与界面布局核查）。禁止修改文件。' });
+      assert.match(brief.label, /^多模块配置同步与.*…$/, `${engine}: compact Chinese task brief`);
+      assert.ok(Array.from(brief.label).length <= 13, `${engine}: Chinese brief respects display width`);
+      assert.doesNotMatch(brief.label, /Worker 4|禁止修改/);
+      assert.equal(brief.name, 'Worker 4');
+      assert.equal(brief.activity, '多模块配置同步与界面布局核查');
+
+      brief = renderBrief({ title: '[audit] Review layout; Scope: a.ts' });
+      assert.equal(brief.label, 'Review layout');
+      assert.equal(brief.name, 'audit');
+      assert.equal(brief.activity, 'Review layout');
+
+      const structuredTitle = '目标：修复某问题；范围：a.ts；验收：npm test';
+      brief = renderBrief({ title: structuredTitle, activityText: structuredTitle });
+      assert.equal(brief.label, '修复某问题');
+      assert.equal(brief.name, '修复某问题');
+      assert.equal(brief.activity, undefined, `${engine}: suppresses duplicate structured activity`);
+      assert.doesNotMatch([brief.label, brief.name, brief.activity || ''].join(' '), /范围：|验收：/);
 
       // Concurrent single tasks must receive distinct IDs (runKey) rather than colliding on 'single'.
       const singleHome = join(tmp, `${engine}-singles`);
