@@ -567,12 +567,12 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       const w = prepared[idx];
       const patches = resolvePatches([], w.effort, w.tier);
       const prompt = [
-        `你是 Swarm 成员 @${w.name}（模型 ${w.tier}/${w.effort}，工作目录：${w.taskCwd}）。`,
-        ...(ctx.data.goal ? [`总目标：${ctx.data.goal}`] : []),
-        `共享留言板：${ctx.boardFile}（仅在需要查看其他成员已发布契约时按需读取；你的最终汇报会自动发布到留言板）。`,
-        `--- 你的任务 ---`,
+        `You are Swarm member @${w.name} (model: ${w.tier}/${w.effort}, cwd: ${w.taskCwd}).`,
+        ...(ctx.data.goal ? [`Overall goal: ${ctx.data.goal}`] : []),
+        `Shared board: ${ctx.boardFile} (read on demand ONLY if you need contracts posted by other members; your final report is posted to the board automatically).`,
+        `--- Task ---`,
         w.brief,
-        `--- 回报要求 ---`,
+        `--- Reporting Requirements ---`,
         ...SWARM_RECEIPT_PROMPT_LINES
       ].join('\n');
 
@@ -890,7 +890,7 @@ async function handleSwarm(argv) {
         postToBoard(ctx.boardFile, 'coordinator', `@${w.name}: ${t.message}`);
         const patches = resolvePatches([], effort, tier);
         const prompt = [
-          `协调者唤醒了 @${w.name}（仅在需要最新跨成员契约时按需重读共享留言板 ${ctx.boardFile}）：`,
+          `Coordinator woke @${w.name} (re-read shared board ${ctx.boardFile} on demand ONLY if you need updated cross-member contracts):`,
           t.message,
           ...SWARM_RECEIPT_PROMPT_LINES
         ].join('\n');

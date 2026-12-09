@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 // Dependency-free receipt and snapshot contract shared by both dispatchers.
-export const SWARM_RECEIPT_PROMPT_LINES = ['常规任务只输出回执；仅在明确要求或支撑关键决策所必需时，在回执前附简明发现，优先引用既有文件/行号而非复述全文。末尾附一个 fenced YAML 回执。', '完成后请附结构化回执（YAML 键值，控制在 15 行内，不要执行 git commit）：', 'status: PASS | PARTIAL | BLOCKED', 'changed_files: []', 'scope_compliance: PASS | FAIL | N/A', 'checks_passed: []', 'checks_failed: []', 'checks_not_run: []', 'blockers: []'];
+export const SWARM_RECEIPT_PROMPT_LINES = ['For routine tasks, output ONLY the receipt. Include concise findings before the receipt ONLY when explicitly requested or required to justify a key decision; cite existing file paths/line numbers instead of quoting full text. End with one fenced YAML receipt.', 'Append a structured receipt upon completion (YAML key-value pairs, <=15 lines, NEVER run git commit):', 'status: PASS | PARTIAL | BLOCKED', 'changed_files: []', 'scope_compliance: PASS | FAIL | N/A', 'checks_passed: []', 'checks_failed: []', 'checks_not_run: []', 'blockers: []'];
 const fields = { changed_files: 'changedFiles', checks_executed: 'checksExecuted', checks_passed: 'checksPassed', checks_failed: 'checksFailed', checks_not_run: 'checksNotRun', remaining_risks: 'remainingRisks', blockers: 'blockers' };
 const scalar = s => s.trim().replace(/^(['"])(.*)\1$/, '$2');
 function list(value) {
