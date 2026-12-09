@@ -100,7 +100,7 @@ class Session {
         const content = item?.type === 'UserMessage' && Array.isArray(item.content) ? item.content : [];
         const prompt = payload.type === 'user_message' ? string(payload.message)
             : content.map(part => string(fields(part)?.text)).join('\n');
-        const match = /^Codex Worker \[(luna|terra|sol)\]:[ \t]*([^\r\n]+)/.exec(prompt.trimStart());
+        const match = /^Codex Worker \[(default|luna|terra|sol)\]:[ \t]*([^\r\n]+)/.exec(prompt.trimStart());
         if (match)
             this.worker = { profile: match[1], title: short(match[2]) };
     }
@@ -214,6 +214,7 @@ class Session {
         return {
             sessionId: this.sessionId, cwd: this.cwd, startedAt: this.startedAt, totalTokens: this.totalTokens, isWorker: Boolean(this.worker),
             profile: this.worker?.profile || family || this.model || 'Codex',
+            model: this.model,
             title: this.worker?.title || short(this.agentName) || '子代理',
             context: this.context,
             activity: activity ? label + ': ' + activity.detail : '处理中…'
@@ -326,7 +327,7 @@ class Logs {
                     snapshot.agents.push({ ...agent, updatedAt: stats.mtimeMs });
                 else if (log.isAgent && log.activeTurn === undefined && (log.finishedAt || archived) && snapshot.recentWorkers.length < 80) {
                     const end = log.finishedAt || stats.mtimeMs;
-                    snapshot.recentWorkers.push({ isWorker: Boolean(log.worker), sessionId: log.sessionId, cwd: log.cwd, profile: log.worker?.profile || log.model || 'Codex', title: log.worker?.title || short(log.agentName) || '子代理', context: log.context, totalTokens: log.totalTokens, startedAt: log.startedAt, finishedAt: end, elapsedSec: log.startedAt ? Math.max(0, (end - log.startedAt) / 1000) : undefined });
+                    snapshot.recentWorkers.push({ isWorker: Boolean(log.worker), sessionId: log.sessionId, cwd: log.cwd, profile: log.worker?.profile || log.model || 'Codex', model: log.model, title: log.worker?.title || short(log.agentName) || '子代理', context: log.context, totalTokens: log.totalTokens, startedAt: log.startedAt, finishedAt: end, elapsedSec: log.startedAt ? Math.max(0, (end - log.startedAt) / 1000) : undefined });
                 }
                 if (log.quotaSnapshot && (!latestQuota || log.quotaSnapshot.observed > latestQuota.observed)) {
                     latestQuota = log.quotaSnapshot;

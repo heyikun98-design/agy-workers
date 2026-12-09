@@ -684,11 +684,58 @@ async function testCodexModelPreferences() {
 
     // Agent pills describe recorded execution, independently of current overrides.
     elements.agents = {}; elements.flow = {};
-    runInNewContext(html.slice(html.indexOf('function renderAgents()'), html.indexOf("for (const id of ['agents', 'flow'])")) + `
-      agents = [{id:'worker', profile:'sol', model:'explicit-model', status:'done'}]; renderAgents();`, context);
-    assert.match(elements.agents.innerHTML, /class="pill sol">sol<\/span><span class="pill">explicit-model<\/span>/);
-    console.log('  [PASS] catalog, validated preferences, sidecar responses, and selector rendering');
+    runInNewContext(html.slice(html.indexOf('function renderAgents()'), html.indexOf("for (const id of ['agents', 'flow'])")), context);
+    for (const [profile, model, label, pillClass, title] of [
+      ['luna', 'gpt-6.2-sol', 'gpt-6.2-sol', 'pill sol', 'gpt-6.2-sol (profile: luna)'],
+      ['sol', 'explicit-model', 'explicit-model', 'pill', 'explicit-model (profile: sol)'],
+      ['sol', 'gpt-6.2-luna', 'gpt-6.2-luna', 'pill', 'gpt-6.2-luna (profile: sol)'],
+      ['sol', '', 'sol', 'pill sol', 'sol'],
+      ['luna', '', 'luna', 'pill', 'luna'],
+      ['', '', 'codex', 'pill', 'codex'],
+      ['default', 'provider/SOL-preview', 'provider/SOL-preview', 'pill sol', 'provider/SOL-preview'],
+      ['sol', 'sol', 'sol', 'pill sol', 'sol'],
+      ['luna', 'provider/<model&">', 'provider/&lt;model&amp;&quot;&gt;', 'pill', 'provider/&lt;model&amp;&quot;&gt; (profile: luna)']
+    ]) {
+      const agent = { id: 'worker', profile, model, status: 'done' };
+      runInNewContext(`agents = [${JSON.stringify(agent)}]; renderAgents();`, context);
+      const pills = elements.agents.innerHTML.match(/<span class="pill\b[^>]*>[^<]*<\/span>/g);
+      assert.deepEqual(pills, [`<span class="${pillClass}" title="${title}">${label}</span>`], JSON.stringify(agent));
+    }
+    console.log('  [PASS] catalog, validated preferences, selector rendering, and single Agent model pills');
   } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+async function testCodexRawWorkerModels() {
+  console.log('\n=== Testing Codex raw worker model display data ===');
+  const codexHome = mkdtempSync(join(tmpdir(), 'worker-log-model-'));
+  try {
+    const { getStatus } = await import(CODEX_MAIN);
+    const sessions = join(codexHome, 'sessions');
+    mkdirSync(sessions);
+    const file = join(sessions, 'worker.jsonl');
+    const timestamp = new Date().toISOString();
+    const sessionId = 'raw-worker';
+    const writeRows = rows => writeFileSync(file, rows.map(([type, payload]) => JSON.stringify({ type, timestamp, payload })).join('\n') + '\n');
+    const assertAgent = async (profile, model, status) => {
+      const { displayedAgents } = await getStatus({}, { codexHome, appDataDirs: [] });
+      assert.deepEqual(displayedAgents.map(a => [a.id, a.profile, a.model, a.status]), [[sessionId, profile, model, status]]);
+    };
+    const start = profile => [
+      ['session_meta', { id: sessionId, cwd: codexHome, source: 'exec' }],
+      ['event_msg', { type: 'task_started', turn_id: 'turn-1' }],
+      ['event_msg', { type: 'user_message', message: `Codex Worker [${profile}]: Raw worker` }]
+    ];
+    const modelRow = ['turn_context', { model: 'gpt-6.2-sol' }];
+    writeRows([...start('luna'), modelRow]);
+    await assertAgent('luna', 'gpt-6.2-sol', 'running');
+    writeRows([...start('luna'), modelRow, ['event_msg', { type: 'task_complete', turn_id: 'turn-1' }]]);
+    await assertAgent('luna', 'gpt-6.2-sol', 'ok');
+    writeRows([...start('default'), modelRow]);
+    await assertAgent('default', 'gpt-6.2-sol', 'running');
+    writeRows(start('sol'));
+    await assertAgent('sol', '', 'running');
+    console.log('  [PASS] running and completed raw workers expose recorded models and retain profile fallback');
+  } finally { rmSync(codexHome, { recursive: true, force: true }); }
 }
 
 async function testCodexModelSelection() {
@@ -719,6 +766,9 @@ console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',tex
     assert.equal(last()[last().indexOf('-p') + 1], 'terra');
     let tasks = JSON.parse(readFileSync(join(home, 'codex-worker-state.json'))).tasks;
     assert.equal(tasks.at(-1).model, 'gpt-6.2-terra');
+    const sidecar = await import(CODEX_MAIN);
+    const singleView = await sidecar.getStatus({ conversationId: 'model-test' }, { codexHome: home, appDataDirs: [] });
+    assert.deepEqual(singleView.displayedAgents.map(a => [a.profile, a.model]), [['terra', 'gpt-6.2-terra']]);
     r = call(['single', '--cwd', tmp, '--resume']); assert.equal(r.code, 0, r.stderr); assertModel('gpt-6.2-terra', true);
     r = call(['single', '--cwd', tmp, '--session-id', 'model-session', '--model', 'provider/future-model']);
     assert.equal(r.code, 0, r.stderr); assertModel('provider/future-model', true);
@@ -751,9 +801,9 @@ console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',tex
     r = call(['swarm', 'status', '--swarm', 'model-swarm']); assert.equal(r.code, 0, r.stderr); assert.match(r.stdout, /model=json-model/);
     assert.equal(state().workers.a.model, 'json-model');
     assert.match(readFileSync(join(home, 'swarms', 'model-swarm', 'board.md'), 'utf8'), /model=json-model/);
-    const sidecar = await import(CODEX_MAIN);
     const view = await sidecar.getStatus({ conversationId: 'model-test' }, { codexHome: home, appDataDirs: [] });
-    assert.equal(view.displayedAgents.find(a => a.id === 'a').model, 'json-model');
+    const swarmAgent = view.displayedAgents.find(a => a.id === 'a');
+    assert.deepEqual([swarmAgent.profile, swarmAgent.model], ['terra', 'json-model']);
     const prefsApi = require('../plugins/codex-worker/lib/prefs.cjs');
     prefsApi.writePrefs(home, { model: 'locked-model' });
     r = call(['single', '--cwd', tmp, '--profile', 'terra', '--model', 'caller-model']);
@@ -1686,6 +1736,7 @@ async function main() {
   await testReceiptAndLandingGate();
   await testSwarmSidecarContract();
   await testCodexModelPreferences();
+  await testCodexRawWorkerModels();
   await testCodexModelSelection();
   await testCodexProQuotaAndPrefs();
   await testNestedSeatbeltAndBlockedStatus();
