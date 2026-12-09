@@ -190,7 +190,7 @@ else
   failed=1
 fi
 
-for name in codex-worker dsh-worker; do
+for name in codex-worker dsh-worker workers-hub; do
   target="$plugins_dir/$name"
   expected="$repo_root/plugins/$name"
   if [[ -d "$target" ]]; then
@@ -200,6 +200,8 @@ for name in codex-worker dsh-worker; do
     else
       printf 'OK   Plugin %s: installed at %s\n' "$name" "$target"
     fi
+  elif [[ "$name" == workers-hub ]]; then
+    printf 'WARN Plugin %s: optional plugin missing at %s. To install it, run scripts/install.sh.\n' "$name" "$target"
   else
     printf 'FAIL Plugin %s: missing at %s; run scripts/install.sh.\n' "$name" "$target"
     failed=1
@@ -253,5 +255,5 @@ if [[ "$smoke" == true ]]; then
   if (( failed )); then exit 1; fi
   echo 'Read-only smoke passed for all selected engines.'
 else
-  echo 'Doctor passed: Node.js, Git, both plugins, and at least one CLI are ready.'
+  echo 'Doctor passed: Node.js, Git, both worker plugins, and at least one CLI are ready.'
 fi

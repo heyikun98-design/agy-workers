@@ -4,6 +4,8 @@ Notable changes to agy-workers are recorded here.
 
 ## [Unreleased]
 
+- Add Workers Hub, a read-only Antigravity panel that brings coordinator details and Codex and DSH status, swarm activity, and board posts together. Include it in installation and uninstall, with an optional doctor check.
+
 - Phase 1: make swarm staffing elastic from 1 to N, defaulting to one closed-loop worker and adding a read-only diagnostic checkpoint only when direct writes would cross unclear scope, authority, or cross-worker interface boundaries; judge independence by shared mutable resources, not file paths alone.
 - Phase 1: choose effort from three observable complexity signals (diagnostic ambiguity, invariant/concurrency complexity, cross-module contract coupling), clarify unclear acceptance criteria instead of guessing with a stronger model, and restrict dsh flash/low to narrow, directly verifiable read-only lookup, search, and log location.
 - Phase 1: recover by blocker type (requirements, environment or permissions, quota/429, timeout, reasoning deadlock), allow at most one autonomous rework, and do not reset that cap after an engine switch or new session.

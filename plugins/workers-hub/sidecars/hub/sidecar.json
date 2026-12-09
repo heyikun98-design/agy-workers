@@ -1,0 +1,18 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Workers Hub",
+  "description": "Live Codex and DSH worker activity, account usage, and shared board posts.",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Workers Hub",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Workers Hub"
+      }
+    ]
+  }
+}

@@ -43,9 +43,10 @@ Follow docs/AI_SETUP.md to install and verify agy-workers on this machine. Prese
    mkdir -p ~/.gemini/config/plugins
    ln -s "$(pwd -P)/plugins/codex-worker" ~/.gemini/config/plugins/codex-worker
    ln -s "$(pwd -P)/plugins/dsh-worker" ~/.gemini/config/plugins/dsh-worker
+   ln -s "$(pwd -P)/plugins/workers-hub" ~/.gemini/config/plugins/workers-hub
    ```
 
-2. In Antigravity, enable the plugins under **Customizations → Installed**. Check your setup:
+2. In Antigravity, enable the worker plugins under **Customizations → Installed**. Check your setup:
 
    ```sh
    bash scripts/doctor.sh
@@ -63,6 +64,10 @@ Follow docs/AI_SETUP.md to install and verify agy-workers on this machine. Prese
    ```
 
 Run `bash scripts/uninstall.sh` from the clone to remove the plugins. Use `bash scripts/uninstall.sh --with-rules` to also remove the recommended rule files. Add `--dry-run` to preview. User credentials and engine data are retained.
+
+## Workers Hub
+
+Workers Hub is an optional, read-only Antigravity panel for the current conversation. It shows coordinator details when available, Codex quota, DSH balance, and swarm activity and board posts from both engines. The installer includes it by default. To use it, enable **Workers Hub** under **Customizations → Installed**, then open its panel.
 
 ## Preliminary Benchmark Results
 

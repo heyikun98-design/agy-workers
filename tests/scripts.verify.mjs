@@ -20,7 +20,7 @@ const temp = join(root, 'smoke temp');
 const mockDir = join(root, 'mock bin');
 const calls = join(root, 'calls');
 const missing = join(root, 'missing-bin');
-const pluginNames = ['codex-worker', 'dsh-worker'];
+const pluginNames = ['codex-worker', 'dsh-worker', 'workers-hub'];
 const ruleNames = ['worker-swarm-routing.md', 'no-custom-agents.md', 'worker-delegation-hygiene.md'];
 const env = {
   ...process.env,
@@ -126,18 +126,21 @@ try {
   assert.match(install, /bash scripts\/doctor\.sh --smoke/);
   assertLinks(pluginNames, plugins, join(repo, 'plugins'));
   assert.equal(existsSync(rules), false);
-  assert.equal((run('install').match(/Already installed/g) ?? []).length, 2);
+  assert.equal((run('install').match(/Already installed/g) ?? []).length, pluginNames.length);
 
   const staticMissing = run('doctor');
+  assert.match(staticMissing, /OK +Plugin workers-hub: installed from this checkout/);
   assert.match(staticMissing, /WARN Antigravity config: missing/);
   assert.match(staticMissing, /WARN Rule worker-swarm-routing\.md: missing;.*--with-rules/);
   assert.match(staticMissing, /INFO Rule no-custom-agents\.md: optional rule missing/);
   assert.match(staticMissing, /INFO Rule worker-delegation-hygiene\.md: optional rule missing/);
   assert.match(staticMissing, /Optional Codex profiles: none/);
 
+  rmSync(join(plugins, 'workers-hub'));
+  assert.match(run('doctor'), /WARN Plugin workers-hub: optional plugin missing/);
   run('install', ['--with-rules']);
   assertLinks(ruleNames, rules, ruleSource);
-  assert.equal((run('install', ['--with-rules']).match(/Already installed/g) ?? []).length, 5);
+  assert.equal((run('install', ['--with-rules']).match(/Already installed/g) ?? []).length, pluginNames.length + ruleNames.length);
   writeFileSync(config, JSON.stringify({ plugins: {
     'codex-worker': { enabled: true }, 'dsh-worker': { enabled: 'true' },
   } }));
@@ -214,13 +217,15 @@ try {
     assert.equal(lstatSync(target).isFile(), true);
     assert.deepEqual(readFileSync(target), readFileSync(join(ruleSource, name)));
   }
-  assert.equal((run('install', ['--copy', '--with-rules'], 0, override).match(/Already installed/g) ?? []).length, 5);
+  assert.equal((run('install', ['--copy', '--with-rules'], 0, override).match(/Already installed/g) ?? []).length, pluginNames.length + ruleNames.length);
   writeFileSync(join(override.AGY_PLUGINS_DIR, 'dsh-worker', 'plugin.json'), 'modified');
   assert.match(run('install', ['--copy', '--with-rules'], 1, override), /refusing to overwrite.*dsh-worker/);
   const ruleDir = join(override.AGY_RULES_DIR, 'no-custom-agents.md');
   rmSync(ruleDir);
   mkdirSync(ruleDir);
+  mkdirSync(join(override.AGY_PLUGINS_DIR, 'personal-plugin'));
   run('uninstall', ['--with-rules'], 0, override);
+  assert.deepEqual(readdirSync(override.AGY_PLUGINS_DIR), ['personal-plugin']);
   assert.deepEqual(readdirSync(override.AGY_RULES_DIR), ['no-custom-agents.md']);
 
   const conflict = join(rules, ruleNames.at(-1));
@@ -234,7 +239,7 @@ try {
   assert.equal(existsSync(join(plugins, 'codex-worker')), false);
   assert.equal(readFileSync(pluginConflict, 'utf8'), 'keep this');
   assert.match(run('install', ['--with-rules'], 1, { ...override, AGY_RULES_DIR: pluginConflict }), /installation directory is blocked/);
-  assert.deepEqual(readdirSync(override.AGY_PLUGINS_DIR), []);
+  assert.deepEqual(readdirSync(override.AGY_PLUGINS_DIR), ['personal-plugin']);
 
   console.log('[PASS] install, uninstall, doctor, and read-only smoke checks');
 } finally {

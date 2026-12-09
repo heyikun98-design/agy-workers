@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,6 +55,14 @@ export function runContractLint() {
     validateMetadata(doc, plugin, name);
     validateArrayCodeBlocks(doc);
   }
+  const hubDir = join(root, 'plugins', 'workers-hub');
+  const hubPlugin = JSON.parse(readFileSync(join(hubDir, 'plugin.json'), 'utf8'));
+  assert.equal(hubPlugin.name, 'workers-hub');
+  assert.equal(hubPlugin.logo, 'assets/logo.svg');
+  assert.ok(statSync(join(hubDir, hubPlugin.logo)).isFile(), 'Workers Hub logo must be a file');
+  const hubSidecar = JSON.parse(readFileSync(join(hubDir, 'sidecars', 'hub', 'sidecar.json'), 'utf8'));
+  assert.equal(hubSidecar.has_web_ui, true);
+
   const good = '---\nname: sample\ndisable-model-invocation: true\n---\n';
   validateMetadata(good, { name: 'sample' }, 'sample');
   for (const bad of [good.replace('name: sample', 'name: wrong'), good.replace('true', 'false'), good.replace('true', '"true"'), good.replace('name: sample', 'name: sample\nname: wrong'), 'no frontmatter']) {
@@ -95,7 +103,7 @@ export function runContractLint() {
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
-  console.log('[PASS] skill and CLI contracts (including negative cases)');
+  console.log('[PASS] worker skill and CLI contracts (including negative cases), Workers Hub manifest and assets');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) runContractLint();

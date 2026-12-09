@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workers Hub</title>
+<script src="/preload.js"></script>
+<style>
+  :root { color-scheme: dark; --fg: var(--foreground, #e3e3e3); --dim: var(--muted-foreground, #9aa0a6); --line: color-mix(in srgb, var(--fg) 12%, transparent); --surface: color-mix(in srgb, var(--fg) 5%, transparent); --green: #34b985; --red: #e27670; --warn: #d9a83f; --violet: #b191e5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--fg); background: var(--background, #202124); font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  main { padding: 12px 14px 18px; }
+  section + section { margin-top: 16px; }
+  h1, h2, h3, p { margin: 0; }
+  h1 { font-size: 13.5px; margin-bottom: 12px; }
+  h2 { margin-bottom: 7px; color: var(--dim); font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+  h3 { font-size: 12px; font-weight: 600; }
+  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+  .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge, .pill { display: inline-block; padding: 1px 5px; border-radius: 4px; font-size: 10px; white-space: nowrap; }
+  .badge { color: var(--dim); background: var(--surface); }
+  .badge.codex { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
+  .badge.dsh { color: var(--violet); background: color-mix(in srgb, var(--violet) 12%, transparent); }
+  .pill { max-width: min(150px, 100%); color: var(--dim); background: var(--surface); }
+  #quota { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); gap: 6px; }
+  .quota-chip { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); overflow-wrap: anywhere; }
+  .quota-chip.unavailable, .quota-chip.unavailable .badge { color: var(--dim); background: color-mix(in srgb, var(--dim) 10%, transparent); }
+  .quota-item { display: grid; gap: 5px; grid-template-columns: auto 1fr; margin-top: 4px; }
+  .quota-item > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  .quota-label, .muted { color: var(--dim); font-size: 11px; }
+  .coordinator { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); overflow-wrap: anywhere; }
+  .coordinator .session { margin-left: auto; font: 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .branches { margin-left: 9px; padding-left: 9px; border-left: 1px solid var(--line); }
+  .group { padding-top: 8px; }
+  .group-head { padding: 2px 0 4px; }
+  .count { margin-left: auto; }
+  .workers { margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--line); }
+  .worker + .worker, .post + .post { border-top: 1px solid var(--line); }
+  .worker-head, .post-head { padding: 6px 4px; }
+  .worker-head .name, .post-head .name { font-weight: 600; }
+  .metrics { margin-top: 2px; color: var(--dim); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .status.running { color: var(--green); }
+  .status.waiting { color: var(--warn); }
+  .status.failed { color: var(--red); }
+  summary { cursor: pointer; list-style: none; border-radius: 5px; }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { background: var(--surface); }
+  summary:focus-visible { outline: 1px solid var(--dim); outline-offset: 1px; }
+  summary > .row:first-child::after { content: ''; width: 5px; height: 5px; margin: 0 3px 0 auto; border: solid var(--dim); border-width: 1px 1px 0 0; transform: rotate(45deg); }
+  details[open] > summary > .row:first-child::after { transform: rotate(135deg); }
+  .detail, .post-preview { color: var(--dim); font-size: 11.5px; overflow-wrap: anywhere; }
+  .detail { padding: 0 4px 7px; white-space: pre-wrap; }
+  .detail p + p { margin-top: 5px; }
+  .post-preview { margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  details[open] > summary .post-preview { display: none; }
+  .post-time { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .post-head .row::after { margin-left: 2px; }
+  .empty { padding: 5px 0; color: var(--dim); font-size: 11.5px; }
+  #error { margin-top: 8px; color: var(--red); overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Workers Hub</h1>
+  <section aria-labelledby="quota-label">
+    <h2 id="quota-label">Quota</h2>
+    <div id="quota"><p class="empty">Loading…</p></div>
+    <p id="error" role="status" hidden></p>
+  </section>
+  <section aria-labelledby="workers-label">
+    <h2 id="workers-label">Workers</h2>
+    <div id="tree"></div>
+  </section>
+  <section aria-labelledby="board-label">
+    <h2 id="board-label">Board</h2>
+    <div id="board"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const backends = ['codex', 'dsh'];
+const badge = (backend) => `<span class="badge ${esc(backend)}">${esc(backend)}</span>`;
+const percent = (value) => Number.isFinite(value) ? `${value}%` : '—';
+const timestamp = (value) => typeof value === 'number' ? value : Date.parse(value || '');
+const duration = (value) => {
+  const seconds = Math.max(0, Math.round(value));
+  return seconds >= 60 ? `${Math.floor(seconds / 60)}m${seconds % 60}s` : `${seconds}s`;
+};
+const formatTokens = (value) => {
+  if (!Number.isFinite(value)) return '—';
+  if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
+  if (value >= 1e3) return `${(value / 1e3).toFixed(1)}k`;
+  return String(value);
+};
+
+function renderQuota(backend, data) {
+  if (!data?.available) {
+    return `<div class="quota-chip unavailable">${badge(backend)}<div>${esc(data?.error || 'Unavailable')}</div></div>`;
+  }
+  const rows = backend === 'codex'
+    ? ['5h', 'Week'].map(bucket => [bucket, percent(data.quota?.find(item => item.bucket === bucket)?.remaining)])
+    : [['Balance', data.balance?.formatted || '—'], ['Cache hit', percent(data.summary?.cacheHitRate)]];
+  return `<div class="quota-chip">${badge(backend)}${rows.map(([label, value]) =>
+    `<div class="quota-item"><span class="quota-label">${esc(label)}</span><span>${esc(value)}</span></div>`
+  ).join('')}</div>`;
+}
+
+function renderWorker(worker, backend, conversationId, swarmId) {
+  const name = worker.title || worker.name || worker.id || 'Worker';
+  const model = worker.model || worker.profile || worker.tier || backend;
+  const status = worker.status || 'waiting';
+  const statusClass = ['running', 'waiting'].includes(status) ? status : ['blocked', 'fail', 'failed', 'error'].includes(status) ? 'failed' : '';
+  const started = timestamp(worker.startedAt);
+  const elapsed = worker.elapsedSec ?? (timestamp(worker.finishedAt) - started) / 1000;
+  const timer = status === 'running' && Number.isFinite(started)
+    ? `<span class="timer" data-started="${esc(started)}"></span>`
+    : `<span>${esc(Number.isFinite(elapsed) ? duration(elapsed) : '—')}</span>`;
+  const report = worker.lastReport === worker.activityText ? '' : worker.lastReport;
+  const activity = [worker.activityText, report].filter(Boolean).map(text => `<p>${esc(text)}</p>`).join('');
+  const head = `<span class="row">${badge(backend)}<span class="name" title="${esc(name)}">${esc(name)}</span><span class="pill name" title="${esc(model)}">${esc(model)}</span></span>
+    <span class="row metrics"><span class="status ${esc(statusClass)}">${esc(status)}</span>${timer}<span>${esc(formatTokens(worker.usage?.totalTokens))} tok</span></span>`;
+  const key = esc(JSON.stringify([conversationId, backend, swarmId, worker.id || name]));
+  return activity
+    ? `<details class="worker" data-key="${key}"><summary class="worker-head">${head}</summary><div class="detail">${activity}</div></details>`
+    : `<div class="worker"><div class="worker-head">${head}</div></div>`;
+}
+
+function renderGroup(backend, data, conversationId) {
+  const title = data.swarm?.title || data.swarm?.id || 'single runs';
+  const workers = (data.displayedAgents || []).map(worker => renderWorker(worker, backend, conversationId, data.swarm?.id)).join('');
+  return `<div class="group"><div class="row group-head">${badge(backend)}<h3 class="name" title="${esc(title)}">${esc(title)}</h3><span class="muted count">${esc(data.runningCount ?? 0)} running</span></div>
+    <div class="workers">${workers || '<p class="empty">No workers</p>'}</div></div>`;
+}
+
+function renderTree(data, conversationId) {
+  const { coordinator } = data;
+  const model = [coordinator?.name, coordinator?.effort].filter(Boolean).join(' · ');
+  const shortId = conversationId.length > 8 ? `${conversationId.slice(0, 8)}…` : conversationId;
+  const groups = backends.filter(backend => data.backends?.[backend]?.available).map(backend => renderGroup(backend, data.backends[backend], conversationId)).join('');
+  return `<div class="row coordinator"><strong>Coordinator</strong>${model ? `<span class="muted">${esc(model)}</span>` : ''}${shortId ? `<span class="muted session" title="${esc(conversationId)}">${esc(shortId)}</span>` : ''}</div>
+    <div class="branches">${groups || '<p class="empty">No backends available</p>'}</div>`;
+}
+
+function renderPost(post, conversationId, swarmId) {
+  const key = esc(JSON.stringify([conversationId, post.backend, swarmId, post.id]));
+  const author = `@${String(post.author || '').replace(/^@/, '')}`;
+  const head = `<span class="row">${badge(post.backend)}<span class="name" title="${esc(author)}">${esc(author)}</span><time class="muted post-time" title="${esc(post.fullTime)}">${esc(post.time || post.fullTime)}</time></span>
+    <span class="post-preview">${esc(post.summary || post.body)}</span>`;
+  return `<details class="post" data-key="${key}"><summary class="post-head">${head}</summary><div class="detail">${esc(post.body || post.summary)}</div></details>`;
+}
+
+const renderedMarkup = new Map();
+function renderDetails(id, markup) {
+  if (renderedMarkup.get(id) === markup) return;
+  const container = $(id);
+  const openKeys = new Set(Array.from(container.querySelectorAll('details[open]'), item => item.dataset.key));
+  const active = document.activeElement;
+  const focusedKey = active?.tagName === 'SUMMARY' && container.contains(active) ? active.parentElement.dataset.key : undefined;
+  container.innerHTML = markup;
+  renderedMarkup.set(id, markup);
+  for (const item of container.querySelectorAll('details')) {
+    if (openKeys.has(item.dataset.key)) item.open = true;
+    if (focusedKey && item.dataset.key === focusedKey) item.querySelector('summary').focus({ preventScroll: true });
+  }
+}
+
+function updateTimers() {
+  const now = Date.now();
+  for (const timer of document.querySelectorAll('.timer')) {
+    timer.innerHTML = esc(duration((now - Number(timer.dataset.started)) / 1000));
+  }
+}
+
+function render(data) {
+  const conversationId = data.conversationId || '';
+  $('quota').innerHTML = backends.map(backend => renderQuota(backend, data.backends?.[backend])).join('');
+  renderDetails('tree', renderTree(data, conversationId));
+  renderDetails('board', (data.board || []).map(post => renderPost(post, conversationId, data.backends?.[post.backend]?.swarm?.id)).join('') || '<p class="empty">No board posts</p>');
+  updateTimers();
+}
+
+const fetchApi = (...args) => (window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch)(...args);
+const getConversationId = () => window.sidecar?.conversationId || new URLSearchParams(location.search).get('conversationId') || '';
+const visible = () => !document.hidden && innerWidth > 0 && innerHeight > 0;
+let workspaceUris = [];
+let workspaceVersion = 0;
+let pendingRequest;
+const statusQuery = () => new URLSearchParams({ conversationId: getConversationId(), workspaces: JSON.stringify(workspaceUris) }).toString();
+
+async function load() {
+  const query = statusQuery();
+  if (pendingRequest?.query === query) return;
+  const request = { query };
+  pendingRequest = request;
+  const current = () => pendingRequest === request && statusQuery() === query;
+  try {
+    const response = await fetchApi(`/api/status?${query}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (data.error) throw new Error(data.error);
+    if (current()) {
+      render(data);
+      $('error').hidden = true;
+    }
+  } catch (error) {
+    if (current()) {
+      $('error').innerHTML = esc(error.message || error);
+      $('error').hidden = false;
+    }
+  } finally {
+    if (pendingRequest === request) pendingRequest = undefined;
+  }
+}
+
+async function updateWorkspaces(uris) {
+  const version = ++workspaceVersion;
+  let result;
+  try { result = Array.isArray(uris) ? uris : await window.sidecar?.getWorkspaceUris?.(); } catch {}
+  if (version !== workspaceVersion) return;
+  if (Array.isArray(result)) workspaceUris = result;
+  if (visible()) await load();
+}
+
+let wasVisible = visible();
+function visibilityChanged() {
+  const current = visible();
+  if (current && !wasVisible) load();
+  wasVisible = current;
+}
+document.addEventListener('visibilitychange', visibilityChanged);
+window.addEventListener('resize', visibilityChanged);
+setInterval(() => { if (visible()) load(); }, 3000);
+setInterval(() => { if (visible()) updateTimers(); }, 1000);
+try { window.sidecar?.onWorkspaceChange?.(updateWorkspaces); } catch {}
+updateWorkspaces();
+</script>
+</body>
+</html>

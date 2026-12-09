@@ -5,7 +5,7 @@ usage() {
   cat <<'HELP'
 Usage: uninstall.sh [--dry-run] [--with-rules]
 
-Remove only codex-worker and dsh-worker under AGY_PLUGINS_DIR (default:
+Remove only codex-worker, dsh-worker, and workers-hub under AGY_PLUGINS_DIR (default:
 ~/.gemini/config/plugins). User data and credentials are left untouched.
 With --with-rules, also remove the three bundled rules from AGY_RULES_DIR
 (default: ~/.gemini/config/rules).
@@ -81,7 +81,7 @@ if [[ "$with_rules" == true ]]; then
   reject_overlap "$rules_dir" "$dsh_home" rule
 fi
 
-for name in codex-worker dsh-worker; do
+for name in codex-worker dsh-worker workers-hub; do
   target="$plugins_dir/$name"
   if [[ -L "$target" || -d "$target" ]]; then
     if [[ "$dry_run" == true ]]; then

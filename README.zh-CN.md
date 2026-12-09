@@ -43,9 +43,10 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
    mkdir -p ~/.gemini/config/plugins
    ln -s "$(pwd -P)/plugins/codex-worker" ~/.gemini/config/plugins/codex-worker
    ln -s "$(pwd -P)/plugins/dsh-worker" ~/.gemini/config/plugins/dsh-worker
+   ln -s "$(pwd -P)/plugins/workers-hub" ~/.gemini/config/plugins/workers-hub
    ```
 
-2. 在 Antigravity 的 **Customizations → Installed** 中启用插件，然后检查环境：
+2. 在 Antigravity 的 **Customizations → Installed** 中启用 Worker 插件，然后检查环境：
 
    ```sh
    bash scripts/doctor.sh
@@ -63,6 +64,10 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
    ```
 
 在克隆目录运行 `bash scripts/uninstall.sh` 可卸载插件。使用 `bash scripts/uninstall.sh --with-rules` 可同时移除推荐规则文件。加 `--dry-run` 可预览。用户凭据和引擎数据会保留。
+
+## Workers Hub
+
+Workers Hub 是 Antigravity 的可选只读面板，汇总当前对话的状态。面板会在信息可用时显示协调器详情，并集中展示 Codex 配额、DSH 余额及两个引擎的 Swarm 活动与留言板消息。安装脚本默认包含该插件。要使用它，在 **Customizations → Installed** 中启用 **Workers Hub**，然后打开面板。
 
 ## 初步基准测试结果
 

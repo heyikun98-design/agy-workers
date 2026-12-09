@@ -5,7 +5,7 @@ usage() {
   cat <<'HELP'
 Usage: install.sh [--copy] [--dry-run] [--with-rules]
 
-Install codex-worker and dsh-worker into AGY_PLUGINS_DIR, defaulting to
+Install codex-worker, dsh-worker, and workers-hub into AGY_PLUGINS_DIR, defaulting to
 ~/.gemini/config/plugins. The default installation uses symlinks.
 With --with-rules, also install three recommended rules into AGY_RULES_DIR,
 defaulting to ~/.gemini/config/rules.
@@ -44,7 +44,8 @@ if ! command -v git >/dev/null 2>&1; then
   exit 1
 fi
 
-names=(codex-worker dsh-worker)
+names=(codex-worker dsh-worker workers-hub)
+plugin_count="${#names[@]}"
 sources=()
 targets=()
 for name in "${names[@]}"; do
@@ -92,7 +93,7 @@ pending=()
 for i in "${!names[@]}"; do
   source="${sources[$i]}"
   target="${targets[$i]}"
-  if [[ "$i" -lt 2 && ! -d "$source" ]] || [[ "$i" -ge 2 && ! -f "$source" ]]; then
+  if [[ "$i" -lt "$plugin_count" && ! -d "$source" ]] || [[ "$i" -ge "$plugin_count" && ! -f "$source" ]]; then
     printf 'Error: installation source is missing: %s\n' "$source" >&2
     exit 1
   fi
@@ -133,7 +134,7 @@ done
 if [[ "$dry_run" == true ]]; then
   echo 'Dry run complete; no files were changed.'
 fi
-echo 'Next: open Antigravity and enable both plugins under Customizations → Installed.'
+echo 'Next: open Antigravity and enable the worker plugins and optional Workers Hub under Customizations → Installed.'
 if [[ "$with_rules" == false ]]; then
   echo 'Rerun with --with-rules for the /swarm override and 1x routing protection.'
 fi
