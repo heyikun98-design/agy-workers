@@ -24,6 +24,7 @@ const pluginNames = ['codex-worker', 'dsh-worker', 'workers-hub'];
 const ruleNames = ['worker-swarm-routing.md', 'no-custom-agents.md', 'worker-delegation-hygiene.md'];
 const env = {
   ...process.env,
+  AGY_WORKERS_NO_UPDATE_CHECK: '1',
   HOME: home,
   PATH: `${mockDir}:${process.env.PATH}`,
   TMPDIR: temp,
@@ -218,6 +219,14 @@ try {
     assert.deepEqual(readFileSync(target), readFileSync(join(ruleSource, name)));
   }
   assert.equal((run('install', ['--copy', '--with-rules'], 0, override).match(/Already installed/g) ?? []).length, pluginNames.length + ruleNames.length);
+  // Fresh local cache: no GitHub traffic, independent of the source checkout's git config.
+  const updateCache = join(root, 'update-cache.json');
+  writeFileSync(updateCache, JSON.stringify({ checkedAt: Date.now(), latestVersion: '99.0.0', releaseUrl: 'https://example.test/release', source: 'release' }));
+  const updateEnv = { ...override, AGY_WORKERS_NO_UPDATE_CHECK: '', AGY_WORKERS_UPDATE_CHECK: '1',
+    AGY_WORKERS_CONFIG_DIR: join(root, 'update-config'), AGY_WORKERS_UPDATE_CACHE_FILE: updateCache };
+  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0 is available \(installed v0\.2\.0\)\. Run: git pull && bash scripts\/install\.sh --copy \(https:\/\/example\.test\/release\)/);
+  assert.doesNotMatch(run('doctor', [], 0, { ...updateEnv, AGY_WORKERS_NO_UPDATE_CHECK: '1' }), /INFO Update:/);
+  assert.doesNotMatch(run('doctor', ['--no-update-check'], 0, updateEnv), /INFO Update:/);
   writeFileSync(join(override.AGY_PLUGINS_DIR, 'dsh-worker', 'plugin.json'), 'modified');
   assert.match(run('install', ['--copy', '--with-rules'], 1, override), /refusing to overwrite.*dsh-worker/);
   const ruleDir = join(override.AGY_RULES_DIR, 'no-custom-agents.md');

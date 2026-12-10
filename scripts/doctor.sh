@@ -3,20 +3,23 @@ set -euo pipefail
 
 usage() {
   cat <<'HELP'
-Usage: doctor.sh [--smoke] [--engine auto|codex|dsh|all]
+Usage: doctor.sh [--smoke] [--no-update-check] [--engine auto|codex|dsh|all]
 
 Check installation and CLI availability. With --smoke, send a read-only
 request through the installed dispatcher for each selected engine.
 The default engine selection (auto) runs every available engine.
 Select codex or dsh to require one engine, or all to require both.
+Use --no-update-check to skip the optional update reminder.
 HELP
 }
 
+no_update_check=false
 smoke=false
 engine=auto
 while (( $# )); do
   case "$1" in
     --smoke) smoke=true ;;
+    --no-update-check) no_update_check=true ;;
     --engine)
       case "${2:-}" in
         auto|codex|dsh|all) engine="$2"; shift ;;
@@ -102,6 +105,28 @@ NODE
   then
     printf 'WARN Antigravity config: could not read JSON at %s; check Customizations → Installed.\n' "$config_file"
   fi
+}
+
+check_updates() {
+  # Optional advice must never affect the doctor's result.
+  [[ "$no_update_check" == false && "$node_available" == true ]] || return 0
+  local name installed_dir='' result
+  for name in codex-worker dsh-worker workers-hub; do
+    if [[ -d "$plugins_dir/$name" ]]; then
+      installed_dir="$plugins_dir/$name"
+      break
+    fi
+  done
+  [[ -n "$installed_dir" ]] || return 0
+  result="$(node "$repo_root/plugins/codex-worker/lib/update-check.mjs" --plugin-root "$installed_dir" --json --timeout 2000 2>/dev/null)" || return 0
+  node - "$result" 2>/dev/null <<'NODE' || true
+try {
+  const result = JSON.parse(process.argv[2]);
+  if (result?.available === true) {
+    console.log(`INFO Update: agy-workers v${result.latestVersion} is available (installed v${result.currentVersion}). Run: ${result.updateCommand} (${result.releaseUrl})`);
+  }
+} catch { /* No reminder on missing or invalid output. */ }
+NODE
 }
 
 check_rules() {
@@ -208,6 +233,7 @@ for name in codex-worker dsh-worker workers-hub; do
   fi
 done
 
+check_updates
 check_plugin_config
 check_rules
 check_cli codex CODEX_BIN "${CODEX_BIN:-}" '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'

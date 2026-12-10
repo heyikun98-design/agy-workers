@@ -1419,6 +1419,8 @@ async function testReceiptAndLandingGate() {
   assert.deepEqual(readFileSync(moduleUrls[0]), readFileSync(moduleUrls[1]), 'receipt gate copies must be byte-identical');
   const lockUrls = ['codex', 'dsh'].map(engine => new URL(`../plugins/${engine}-worker/lib/dir-lock.mjs`, import.meta.url));
   assert.deepEqual(readFileSync(lockUrls[0]), readFileSync(lockUrls[1]), 'directory lock copies must be byte-identical');
+  const updateUrls = ['codex-worker', 'dsh-worker', 'workers-hub'].map(name => new URL(`../plugins/${name}/lib/update-check.mjs`, import.meta.url));
+  for (const url of updateUrls.slice(1)) assert.deepEqual(readFileSync(url), readFileSync(updateUrls[0]), 'update check copies must be byte-identical');
   const gate = await import(moduleUrls[0].href);
   const { parseWorkerReceipt: parse, classifyWorkerOutput: classify, captureSnapshotMeta, snapshotsMatch, evaluateWorkerCompletion, evaluateLandingGate } = gate;
   const pass = 'status: PASS\nchanged_files: [keep.txt]\nscope_compliance: PASS\nchecks_passed: [unit-test]\nchecks_failed: []\nblockers: []';
@@ -2024,7 +2026,7 @@ async function main() {
   }
   console.log('[PASS] node --check passed on all 4 .mjs files');
 
-  for (const suite of ['prune.verify.mjs', 'lock.verify.mjs']) {
+  for (const suite of ['prune.verify.mjs', 'lock.verify.mjs', 'update-check.verify.mjs']) {
     execFileSync(process.execPath, [fileURLToPath(new URL(suite, import.meta.url))], { stdio: 'inherit' });
   }
 
