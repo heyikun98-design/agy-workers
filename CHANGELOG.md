@@ -4,6 +4,9 @@ Notable changes to agy-workers are recorded here.
 
 ## [Unreleased]
 
+- Add an optional, 24h-cached version update reminder to the Workers Hub, Codex Worker, and DSH Worker sidecars (a quiet, dismissible top banner with a copyable update command and release/changelog link) and to `scripts/doctor.sh` (`--no-update-check`), backed by three byte-identical plugin-local `lib/update-check.mjs` modules; align `plugins/workers-hub/plugin.json` to `0.2.0`.
+- Keep update reminders quiet when offline, when the local version is at least the remote version, on local Git checkouts ahead of upstream, and when opted out via `AGY_WORKERS_NO_UPDATE_CHECK=1`, `~/.config/agy-workers/no-update-check`, or `git config agy-workers.updateCheck false`.
+
 - Add Workers Hub, a unified Antigravity panel matching Codex Worker and DSH Worker UI with fused quota/stats, collapsible dual-engine model controls, unified Coordinator → Workers SVG flow, and deduplicated shared board. Include it in installation and uninstall, with an optional doctor check.
 
 - Harden `swarm prune` fail-closed in both `codex-worker` and `dsh-worker`: refuse and preserve orphan worktrees, records with missing or invalid `baseSha`, and worktrees whose `HEAD` differs from `baseSha`, matching worktree paths via `path.resolve()`.

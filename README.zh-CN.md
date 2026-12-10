@@ -131,6 +131,8 @@ Swarm 状态和留言板默认保存在 `~/.codex/swarms/` 和 `~/.dsh/swarms/`�
 
 面向外部可视化或桌面伴侣扩展（如 pixel agents / 状态面板），可只读监听本地原子更新的 worker 状态文件（`codex-worker-state.json` / `dsh-worker-state.json`）与 `swarms/<id>/swarm.json`。核心对齐的 swarm Worker 字段包括 `state`、`executionId`、`runAttempt`、`receiptOutcome`、`landEligible`、`outputPath`、`updatedAt` 和 `usage`（仅顶层字段对齐；`usage` 内部 token 细分字段保持各引擎原生格式，如 `cachedInputTokens` 与 `cacheReadTokens`/`steps`）；无需 webhook 或运行时耦合。
 
+更新检查：Workers Hub、Codex Worker 和 DSH Worker 面板（非阻塞后台检查）以及 `scripts/doctor.sh`（除非传入 `--no-update-check`）最多每 24 小时向 GitHub 查询一次是否有更新的 release 或 `main` 分支插件版本，并将结果与按版本记录的忽略状态缓存到 `~/.config/agy-workers/update-check.json`，离线时静默失败。对于本地 Git 检出且领先 upstream 的情况会自动跳过更新检查；也可通过 `AGY_WORKERS_NO_UPDATE_CHECK=1`、创建 `~/.config/agy-workers/no-update-check`，或在克隆仓库中运行 `git config agy-workers.updateCheck false` 来禁用。
+
 ## 验证
 
 ```sh

@@ -131,6 +131,8 @@ Swarm state and boards default to `~/.codex/swarms/` and `~/.dsh/swarms/` (or th
 
 For external visualization or desktop companions (such as pixel agents or status panels), the local worker state files (`codex-worker-state.json` / `dsh-worker-state.json`) and `swarms/<id>/swarm.json`, which are updated atomically, can be watched read-only. Core aligned swarm worker fields include `state`, `executionId`, `runAttempt`, `receiptOutcome`, `landEligible`, `outputPath`, `updatedAt`, and `usage` (top-level fields are aligned; token breakdowns inside `usage` retain each engine’s native format, such as `cachedInputTokens` versus `cacheReadTokens`/`steps`); no webhook or runtime coupling is required.
 
+Update checks: the Workers Hub, Codex Worker, and DSH Worker panels (non-blocking background check) and `scripts/doctor.sh` (unless `--no-update-check` is passed) check GitHub for a newer release or `main` plugin version at most once every 24 hours, caching the result and per-version dismissals in `~/.config/agy-workers/update-check.json` and failing quietly when offline. Update checks are automatically skipped for local Git checkouts ahead of upstream, and can be disabled via `AGY_WORKERS_NO_UPDATE_CHECK=1`, creating `~/.config/agy-workers/no-update-check`, or running `git config agy-workers.updateCheck false` in a cloned repo.
+
 ## Verification
 
 ```sh

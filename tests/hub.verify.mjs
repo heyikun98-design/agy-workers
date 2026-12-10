@@ -99,7 +99,7 @@ try {
   const cacheFile = join(updateTmp, 'update-check.json');
   const now = Date.parse('2026-12-10T00:00:00Z');
   writeFileSync(cacheFile, JSON.stringify({ latestVersion: '9.9.9', releaseUrl: 'https://example.com/releases/9.9.9', checkedAt: now }));
-  const updateCheck = { cacheFile, now, enabled: true, gitExec: () => { throw new Error('no git'); } };
+  const updateCheck = { cacheFile, homeDir: updateTmp, env: {}, now, enabled: true, gitExec: () => { throw new Error('no git'); } };
   const childOptions = [];
   const updated = await getStatus(query, {
     codexModule: { getStatus(actualQuery, options) { childOptions.push(options); return codexData; } },
