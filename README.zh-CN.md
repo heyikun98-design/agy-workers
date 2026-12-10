@@ -116,7 +116,8 @@ Workers Hub 是 Antigravity 的可选融合面板，以与 Codex Worker、DSH Wo
 
 - **找不到插件？** 检查软链接或副本，在 **Customizations → Installed** 启用，并运行 `bash scripts/doctor.sh`。使用软链接时需保留克隆目录。
 - **找不到引擎或认证失败？** 检查对应 CLI 和登录状态，或按上文配置 `CODEX_BIN` / `DSH_BIN` 与 dsh 认证。
-- **为什么 land 或 kill 被拒绝？** 检查回执、worktree 改动、提交和主工作区冲突。确认愿意丢弃未落地工作前不要强制清理。可按 skill 的 `prune --dry-run` 说明预览过期 worktree 清理。
+- **为什么 land 或 kill 被拒绝？** 检查回执、worktree 改动、提交和主工作区冲突。确认愿意丢弃未落地工作前不要强制清理。可按 skill 的 `prune --dry-run` 说明预览过期 worktree 清理。`swarm prune` 同样按 fail-closed 处理：无对应 Worker 记录的孤儿 worktree、缺失或无效的 `baseSha`，以及 `HEAD` 与 `baseSha` 不一致的 worktree 会被保留，而不会静默删除。
+- **异常崩溃后锁超时？** 状态、留言板和 `swarm-land.lock` 目录锁均按 fail-closed 处理，不会因存在时间过长而被自动抢占。确认没有正在运行的 `codex-dispatch.mjs` 或 `dsh-dispatch.mjs` 进程后，手动删除残留的 `.lock` 目录并重试。
 - **macOS 出现 exit 71 或 `status: blocked`？** 嵌套的 Seatbelt 沙盒可能阻止 Codex 启动。请在外层沙盒之外运行 Worker，或切换到能够启动所需沙盒的环境；重试前先检查回执。
 - **1x 是否意味着所有用量免费？** 不是。外部引擎有各自的用量与计费方式；试跑也尚未确立账号额度节省比例。
 

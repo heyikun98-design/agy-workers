@@ -116,7 +116,8 @@ Across three scenarios at `4f17032` (one run per group), the new Skill passed al
 
 - **Plugin missing?** Check the symlink or copy, enable it under **Customizations → Installed**, and run `bash scripts/doctor.sh`. Keep a symlinked clone in place.
 - **Engine not found or authentication fails?** Check the relevant CLI and login, or configure `CODEX_BIN` / `DSH_BIN` and the dsh authentication options above.
-- **Why did land or kill refuse?** Review the receipt, worktree changes, commits, and main-workspace conflicts. Do not force cleanup until you deliberately accept losing unlanded work. Use the skills' `prune --dry-run` guidance to preview stale cleanup.
+- **Why did land or kill refuse?** Review the receipt, worktree changes, commits, and main-workspace conflicts. Do not force cleanup until you deliberately accept losing unlanded work. Use the skills' `prune --dry-run` guidance to preview stale cleanup. `swarm prune` is also fail-closed: orphan worktrees, missing or invalid `baseSha`, or worktrees whose `HEAD` differs from `baseSha` are preserved rather than silently deleted.
+- **Lock timeout after an abrupt crash?** State, board, and `swarm-land.lock` directory locks are fail-closed and never auto-stolen by age. After confirming no active `codex-dispatch.mjs` or `dsh-dispatch.mjs` process is running, remove the stale `.lock` directory manually and retry.
 - **macOS exit 71 or `status: blocked`?** A nested Seatbelt sandbox can prevent Codex from starting. Run the worker outside the enclosing sandbox or use an environment where the required sandbox can start; inspect the receipt before retrying.
 - **Does 1x mean all usage is free?** No. External engines have their own usage and billing; the preliminary results do not establish account quota savings.
 
