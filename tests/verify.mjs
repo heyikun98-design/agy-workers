@@ -1058,6 +1058,39 @@ async function testDshAuthAndCost() {
     delete process.env.DEEPSEEK_API_KEY;
     delete process.env.DEEPSEEK_BASE_URL;
 
+    // Profile switches preserve every key, clear stale models, and never return keys.
+    const profileFile = { active: 'go', profiles: {
+      go: { label: 'OpenCode Go', mode: 'api', provider: 'opencode-go', apiKey: 'oc_fixture_secret_123', baseUrl: '' },
+      official: { label: 'Official', mode: 'api', apiKey: 'sk_fixture_secret_456', baseUrl: '' },
+      desktop: { label: 'Desktop', mode: 'desktop' }
+    } };
+    writeFileSync(authFile, JSON.stringify(profileFile));
+    assert.equal(resolveAuthConfig(tmp).provider, 'opencode-go');
+    updateDshPrefs({ model: 'stale-model' }, { dshHome: tmp });
+    const switchOptions = { dshHome: tmp, appDataDirs: [], fetchImpl: async () => ({ ok: false }) };
+    const switched = await updateDshPrefs({ authProfile: 'official' }, switchOptions);
+    assert.equal(switched.ok, true);
+    assert.equal(switched.authProfile, 'official');
+    assert.equal(switched.authMode, 'API Key');
+    assert.equal(switched.prefs.model, undefined);
+    assert.equal(resolveAuthConfig(tmp).apiKey, 'sk_fixture_secret_456');
+    assert.deepEqual(JSON.parse(readFileSync(authFile, 'utf8')).profiles, profileFile.profiles);
+    assert.equal(statSync(authFile).mode & 0o777, 0o600);
+    assert.ok(!JSON.stringify(switched).includes('fixture_secret'));
+    process.env.DEEPSEEK_API_KEY = 'environment_fixture_secret';
+    const envStatus = await getStatus({}, switchOptions);
+    assert.equal(envStatus.authOverride, 'DEEPSEEK_API_KEY');
+    assert.ok(!JSON.stringify(envStatus).includes('environment_fixture_secret'));
+    assert.equal(resolveAuthConfig(tmp).apiKey, 'environment_fixture_secret');
+    delete process.env.DEEPSEEK_API_KEY;
+    assert.ok((await updateDshPrefs({ authProfile: 'missing' }, switchOptions)).error);
+    writeFileSync(authFile, JSON.stringify({ mode: 'api', apiKey: 'legacy_fixture_secret' }));
+    await updateDshPrefs({ authProfile: 'desktop' }, switchOptions);
+    assert.equal(resolveAuthConfig(tmp).mode, 'desktop');
+    await updateDshPrefs({ authProfile: 'default' }, switchOptions);
+    assert.equal(resolveAuthConfig(tmp).apiKey, 'legacy_fixture_secret');
+    writeFileSync(authFile, JSON.stringify({ mode: 'desktop', apiKey: 'fixture-file-key' }));
+
     const fakeBin = join(tmp, 'fake-dsh');
     const observed = join(tmp, 'observed.json');
     writeFileSync(fakeBin, `#!/usr/bin/env node\nconst fs = require('fs');\nfs.writeFileSync(process.env.OBSERVED, JSON.stringify({ key: process.env.DEEPSEEK_API_KEY === 'fixture-file-key' ? 'file' : process.env.DEEPSEEK_API_KEY === 'fixture-env-key' ? 'env' : 'none', base: process.env.DEEPSEEK_BASE_URL || '', patch: process.argv.some(x => x.endsWith('account-auth.yml')) }));\nconsole.log(JSON.stringify({type:'final', text:'ok'}));\n`);

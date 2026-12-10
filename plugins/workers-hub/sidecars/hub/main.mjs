@@ -49,7 +49,7 @@ function publicBackendStatus(name, status) {
   const { prefs, swarm, displayState, runningCount, displayedAgents, delegationFlow, boardPosts, allBoardPosts } = status;
   const details = name === 'codex'
     ? { quota: status.quota, planType: status.planType, profiles: status.profiles, models: status.models }
-    : { summary: status.summary, balance: status.balance, authMode: status.authMode, tiers: status.tiers };
+    : { summary: status.summary, balance: status.balance, authMode: status.authMode, tiers: status.tiers, ...(status.models !== undefined ? { models: status.models } : {}), ...Object.fromEntries(['authProfile', 'authProfiles', 'authOverride'].filter(key => status[key] !== undefined).map(key => [key, status[key]])) };
   return { available: true, ...details, prefs, swarm, displayState, runningCount, displayedAgents, delegationFlow, boardPosts, allBoardPosts };
 }
 

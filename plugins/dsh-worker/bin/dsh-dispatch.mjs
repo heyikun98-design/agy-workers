@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { resolveWorkerSelection } from '../lib/prefs.mjs';
+import { resolveWorkerSelection, resolveAuthConfig } from '../lib/prefs.mjs';
 import { SWARM_RECEIPT_PROMPT_LINES, redactCredentials, persistWorkerOutput, compactWorkerResult, outputReference, renderSwarmBatch, classifyWorkerOutput, captureSnapshotMeta, evaluateWorkerCompletion, evaluateLandingGate, formatGateTag } from './receipt-gate.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -20,17 +20,6 @@ const CURRENT_SWARM_FILE = join(SWARMS_DIR, 'current.json');
 const VALID_TIERS = new Set(['flash', 'pro']);
 const VALID_EFFORTS = new Set(['low', 'high', 'max']);
 
-function resolveAuthConfig(dshHome) {
-  if (process.env.DEEPSEEK_API_KEY) return { mode: 'api', apiKey: process.env.DEEPSEEK_API_KEY, baseUrl: process.env.DEEPSEEK_BASE_URL || '' };
-  try {
-    const config = JSON.parse(readFileSync(join(dshHome, 'worker-auth.json'), 'utf8'));
-    if (config?.mode === 'desktop') return { mode: 'desktop' };
-    if ((config?.mode === 'api' || !config?.mode) && typeof config?.apiKey === 'string' && config.apiKey) {
-      return { mode: 'api', apiKey: config.apiKey, baseUrl: typeof config.baseUrl === 'string' ? config.baseUrl : '' };
-    }
-  } catch { /* Missing or invalid configuration falls back to Desktop. */ }
-  return { mode: 'desktop' };
-}
 
 function findDshBin() {
   if (process.env.DSH_BIN && existsSync(process.env.DSH_BIN)) return process.env.DSH_BIN;
@@ -71,22 +60,76 @@ function getGitDiffStat(cwd) {
   } catch { return { status: '', diffStat: '', diffStatSummary: '' }; }
 }
 
-function resolvePatches(extraPatches = [], effort = '', tier = 'flash') {
+function writeRuntimeModelPatch({ provider, model, effort }) {
+  const safeId = String(model || '').trim();
+  const effectiveEffort = effort === 'low' ? 'off' : (effort || 'high');
+  const yaml = [
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    `      ${provider}:`,
+    '        apiKeyEnv: OPENCODE_API_KEY',
+    '        models:',
+    `          - id: ${JSON.stringify(safeId)}`,
+    '            api: openai-completions',
+    '            contextWindow: 1000000',
+    '            maxTokens: 384000',
+    '            reasoningEfforts:',
+    '              off:',
+    '              high: high',
+    '              max: max',
+    '            compat:',
+    '              supportsStore: false',
+    '              supportsDeveloperRole: false',
+    '              maxTokensField: max_tokens',
+    '              requiresReasoningContentOnAssistantMessages: true',
+    '              thinkingFormat: deepseek',
+    '- id: agent-default-model',
+    '  config:',
+    `    provider: ${provider}`,
+    `    model: ${JSON.stringify(safeId)}`,
+    `    reasoningEffort: ${effectiveEffort}`,
+    ''
+  ].join('\n');
+  const hash = createHash('sha256').update(yaml).digest('hex').slice(0, 12);
+  const dir = join(DSH_HOME, 'cache');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `runtime-model-${hash}.yml`);
+  if (!existsSync(file)) writeFileSync(file, yaml, { encoding: 'utf8', mode: 0o600 });
+  return file;
+}
+
+function resolvePatches(extraPatches = [], effort = '', tier = 'flash', model = '') {
   const patches = [];
-  if (process.env.DSH_PATCH_PATH) {
-    patches.push(process.env.DSH_PATCH_PATH);
-  } else if (resolveAuthConfig(DSH_HOME).mode !== 'api' && process.env.DSH_USE_ENV_AUTH !== '1') {
-    if (existsSync(DEFAULT_AUTH_PATCH)) patches.push(DEFAULT_AUTH_PATCH);
+  const auth = resolveAuthConfig(DSH_HOME);
+  const isOpenCodeGo = auth.mode === 'api' && auth.provider === 'opencode-go';
+  const explicitModel = String(model || '').trim();
+  if (explicitModel && Array.isArray(auth.allowedModels) && auth.allowedModels.length && !auth.allowedModels.includes(explicitModel)) {
+    throw new Error(`Model "${explicitModel}" is not in worker-auth.json allowedModels.`);
   }
   const normalizedTier = tier || 'flash';
   if (!VALID_TIERS.has(normalizedTier)) throw new Error(`Unsupported tier "${normalizedTier}". Expected: flash, pro.`);
   const effectiveEffort = effort || 'high';
   if (!VALID_EFFORTS.has(effectiveEffort)) throw new Error(`Unsupported effort "${effectiveEffort}". Expected: low, high, max.`);
+  if (isOpenCodeGo && explicitModel) {
+    patches.push(writeRuntimeModelPatch({ provider: 'opencode-go', model: explicitModel, effort: effectiveEffort }));
+    for (const p of extraPatches) if (p) patches.push(p);
+    return patches;
+  }
+  if (process.env.DSH_PATCH_PATH) {
+    patches.push(process.env.DSH_PATCH_PATH);
+  } else if (isOpenCodeGo) {
+    const providerPatch = join(PLUGIN_ROOT, 'patches', 'opencode-go-provider.yml');
+    if (existsSync(providerPatch)) patches.push(providerPatch);
+  } else if (auth.mode !== 'api' && process.env.DSH_USE_ENV_AUTH !== '1') {
+    if (existsSync(DEFAULT_AUTH_PATCH)) patches.push(DEFAULT_AUTH_PATCH);
+  }
+  const prefix = isOpenCodeGo ? 'opencode-go-' : '';
   if (normalizedTier === 'pro') {
-    const proPatch = join(PLUGIN_ROOT, 'patches', `pro-${effectiveEffort === 'max' ? 'max' : 'high'}.yml`);
+    const proPatch = join(PLUGIN_ROOT, 'patches', `${prefix}pro-${effectiveEffort === 'max' ? 'max' : 'high'}.yml`);
     if (existsSync(proPatch)) patches.push(proPatch);
-  } else if (effort) {
-    const effortPatch = join(PLUGIN_ROOT, 'patches', `effort-${effectiveEffort}.yml`);
+  } else if (effort || isOpenCodeGo) {
+    const effortPatch = join(PLUGIN_ROOT, 'patches', `${prefix}effort-${effectiveEffort}.yml`);
     if (existsSync(effortPatch)) patches.push(effortPatch);
   }
   for (const p of extraPatches) if (p) patches.push(p);
@@ -190,9 +233,15 @@ function runSingleDsh({
     const auth = resolveAuthConfig(DSH_HOME);
     const env = { ...process.env };
     if (auth.mode === 'api') {
-      env.DEEPSEEK_API_KEY = auth.apiKey;
-      if (auth.baseUrl) env.DEEPSEEK_BASE_URL = auth.baseUrl;
-      else delete env.DEEPSEEK_BASE_URL;
+      if (auth.provider === 'opencode-go') {
+        env.OPENCODE_API_KEY = auth.apiKey;
+        delete env.DEEPSEEK_API_KEY;
+        delete env.DEEPSEEK_BASE_URL;
+      } else {
+        env.DEEPSEEK_API_KEY = auth.apiKey;
+        if (auth.baseUrl) env.DEEPSEEK_BASE_URL = auth.baseUrl;
+        else delete env.DEEPSEEK_BASE_URL;
+      }
     }
     const redact = value => redactCredentials(value, auth.mode === 'api' ? [auth.apiKey] : []);
     const child = spawn(dshBin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -523,7 +572,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
   // Pre-register workers & post briefs publicly to board before launching
   const prepared = specs.map((s, idx) => {
     const name = String(s.name || s.id || `worker-${idx + 1}`).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-    const { tier, effort } = resolveWorkerSelection(DSH_HOME, { tier: s.tier || 'flash', effort: s.effort || 'high' });
+    const { tier, model = '', effort } = resolveWorkerSelection(DSH_HOME, { tier: s.tier || 'flash', model: s.model || '', effort: s.effort || 'high' });
     const mode = s.mode || (s.workspace === 'share' ? 'workspace-write' : 'read-only');
     const workspace = s.workspace === 'share' && baseIsGit ? 'share' : 'inherit';
     let worktreePath = '';
@@ -556,7 +605,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       updatedAt: Date.now(),
       elapsedSec: ''
     };
-    return { name, tier, effort, mode, workspace, taskCwd, brief, addDirs: s.addDirs || [], timeout: s.timeout || opts.timeout, maxChars: s.maxChars || opts.maxChars };
+    return { name, tier, model, effort, mode, workspace, taskCwd, brief, addDirs: s.addDirs || [], timeout: s.timeout || opts.timeout, maxChars: s.maxChars || opts.maxChars };
   });
   for (const p of prepared) saveSwarmWorker(ctx.file, p.name, ctx.data.workers[p.name]);
 
@@ -565,7 +614,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       const idx = cursor++;
       if (idx >= prepared.length) break;
       const w = prepared[idx];
-      const patches = resolvePatches([], w.effort, w.tier);
+      const patches = resolvePatches([], w.effort, w.tier, w.model);
       const prompt = [
         `You are Swarm member @${w.name} (model: ${w.tier}/${w.effort}, cwd: ${w.taskCwd}).`,
         ...(ctx.data.goal ? [`Overall goal: ${ctx.data.goal}`] : []),
@@ -856,9 +905,10 @@ async function handleSwarm(argv) {
         if (fresh) w.sessionId = '';
         w.wakeCount = (w.wakeCount || 0) + 1;
         if (w.wakeCount >= 2 && !fresh) console.error(`@${w.name}: consider recording a summary or using --fresh.`);
-        const { tier, effort } = resolveWorkerSelection(DSH_HOME, { tier: t.tier || w.tier, effort: t.effort || w.effort });
+        const { tier, model = '', effort } = resolveWorkerSelection(DSH_HOME, { tier: t.tier || w.tier, model: t.model || w.model || '', effort: t.effort || w.effort });
         const prevUsage = w.usage || {};
         w.tier = tier;
+        if (model) w.model = model;
         w.effort = effort;
         const startWake = () => {
           const latestWorker = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
@@ -888,7 +938,7 @@ async function handleSwarm(argv) {
         } else startWake();
 
         postToBoard(ctx.boardFile, 'coordinator', `@${w.name}: ${t.message}`);
-        const patches = resolvePatches([], effort, tier);
+        const patches = resolvePatches([], effort, tier, model);
         const prompt = [
           `Coordinator woke @${w.name} (re-read shared board ${ctx.boardFile} on demand ONLY if you need updated cross-member contracts):`,
           t.message,
@@ -1108,7 +1158,7 @@ async function handleSingle(opts) {
   const dshBin = findDshBin();
   const prompt = readInput(opts.inputFile).trim();
   if (!prompt) { console.error('Empty task prompt.'); process.exit(1); }
-  const patches = resolvePatches(opts.patches, opts.effort, opts.tier);
+  const patches = resolvePatches(opts.patches, opts.effort, opts.tier, opts.model);
   const batchId = `single-${Date.now()}`;
   const runKey = `${batchId}-${Math.random().toString(36).slice(2, 6)}`;
   recordTaskState({

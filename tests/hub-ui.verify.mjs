@@ -177,6 +177,24 @@ const query = () => new URL(statusRequests().at(-1).url, 'https://sidecar.invali
 const postRequests = () => requests.filter(request => request.url === '/api/prefs');
 runInContext(script, context);
 
+assert.equal(elements.apiBody.hidden, true);
+assert.equal(elements.apiToggle.getAttribute('aria-expanded'), 'false');
+elements.apiToggle.onclick();
+assert.equal(elements.apiBody.hidden, false);
+assert.equal(elements.apiToggle.textContent, '−');
+elements.apiToggle.onclick();
+assert.equal(elements.apiBody.hidden, true);
+const authFixture = { authProfile: 'go', authProfiles: [{ id: 'go', label: 'OpenCode Go', keyHint: 'oc_...123' }, { id: 'desktop', label: 'Desktop' }], authOverride: 'OPENCODE_API_KEY' };
+render({ ...status, backends: { ...status.backends, dsh: { ...status.backends.dsh, ...authFixture } } });
+assert.match(elements.apiSummary.innerHTML, /OpenCode Go.*OPENCODE_API_KEY/);
+prefsRequest = payload => {
+  assert.equal(payload.backend, 'dsh'); assert.equal(payload.authProfile, 'desktop');
+  return response({ ok: true, backend: 'dsh', prefs: dshPrefs, tiers: [], models: [], authMode: 'Desktop', balance: null, authProfile: 'desktop', authProfiles: authFixture.authProfiles });
+};
+await elements.apiSelect.onchange({ target: { value: 'desktop' } });
+assert.equal(elements.apiSummary.innerHTML, 'Desktop');
+prefsRequest = undefined;
+requests.length = 0;
 assert.equal(elements.modelBody.hidden, true);
 assert.equal(elements.modelToggle.getAttribute('aria-expanded'), 'false');
 assert.equal(markup('modelSummary'), 'Codex: Auto · DSH: Auto');

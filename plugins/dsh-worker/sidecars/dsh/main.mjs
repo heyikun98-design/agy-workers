@@ -4,7 +4,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readPrefs, writePrefs, readTierCatalog } from '../../lib/prefs.mjs';
+import { readPrefs, writePrefs, readTierCatalog, resolveAuthConfig, publicAuthProfiles, switchAuthProfile } from '../../lib/prefs.mjs';
+
+export { resolveAuthConfig };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(HERE, '../..');
@@ -12,7 +14,9 @@ const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh');
 
 const sessionCache = new Map();
 const balanceCache = new Map();
+const modelsCache = new Map();
 const BALANCE_CACHE_MS = 60_000;
+const MODELS_CACHE_MS = 5 * 60_000;
 
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -31,17 +35,6 @@ function formatLocalTime(fullTime) {
   return String(fullTime || '').match(/\b(\d{2}:\d{2})/)?.[1] || fullTime;
 }
 
-export function resolveAuthConfig(dshHome) {
-  if (process.env.DEEPSEEK_API_KEY) return { mode: 'api', apiKey: process.env.DEEPSEEK_API_KEY, baseUrl: process.env.DEEPSEEK_BASE_URL || '' };
-  try {
-    const config = JSON.parse(readFileSync(join(dshHome, 'worker-auth.json'), 'utf8'));
-    if (config?.mode === 'desktop') return { mode: 'desktop' };
-    if ((config?.mode === 'api' || !config?.mode) && typeof config?.apiKey === 'string' && config.apiKey) {
-      return { mode: 'api', apiKey: config.apiKey, baseUrl: typeof config.baseUrl === 'string' ? config.baseUrl : '' };
-    }
-  } catch { /* Missing or invalid configuration falls back to Desktop. */ }
-  return { mode: 'desktop' };
-}
 
 export function isPeakBeijing(tsMs = Date.now()) {
   const date = new Date(tsMs);
@@ -104,6 +97,56 @@ export async function fetchApiBalance({ apiKey = process.env.DEEPSEEK_API_KEY, b
     clearTimeout(timeout);
   }
   balanceCache.set(keyFingerprint, { at: Date.now(), value });
+  return value;
+}
+
+function modelsEndpointFor(auth) {
+  if (!auth || auth.mode !== 'api' || !auth.apiKey) return '';
+  if (auth.provider === 'opencode-go') {
+    const base = String(auth.baseUrl || 'https://opencode.ai/zen/go/v1').trim().replace(/\/+$/, '');
+    return `${base}/models`;
+  }
+  const raw = String(auth.baseUrl || 'https://api.deepseek.com').trim().replace(/\/+$/, '');
+  return `${raw}/models`;
+}
+
+export async function fetchApiModels({ auth, fetchImpl = globalThis.fetch } = {}) {
+  const endpoint = modelsEndpointFor(auth);
+  if (!endpoint || typeof fetchImpl !== 'function') return [];
+  const allowKey = Array.isArray(auth.allowedModels) ? auth.allowedModels.join(',') : '';
+  const keyFingerprint = createHash('sha256').update(String(auth.apiKey)).update('\0').update(endpoint).update('\0').update(allowKey).digest('hex');
+  const cached = modelsCache.get(keyFingerprint);
+  if (cached && Date.now() - cached.at < MODELS_CACHE_MS) return cached.value;
+
+  let value = [];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetchImpl(endpoint, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${auth.apiKey}`, Accept: 'application/json' },
+      signal: controller.signal
+    });
+    if (response?.ok) {
+      const payload = await response.json();
+      const raw = Array.isArray(payload?.data) ? payload.data : [];
+      const allowSet = Array.isArray(auth.allowedModels) && auth.allowedModels.length ? new Set(auth.allowedModels) : null;
+      const seen = new Set();
+      for (const item of raw) {
+        const id = String(item?.id || '').trim();
+        if (!id || id.includes(auth.apiKey) || seen.has(id)) continue;
+        if (allowSet && !allowSet.has(id)) continue;
+        seen.add(id);
+        const name = String(item?.name || id).trim();
+        value.push({ id, name: name.includes(auth.apiKey) ? id : name });
+      }
+    }
+  } catch {
+    // Model discovery is optional; fall back quietly when offline or unsupported.
+  } finally {
+    clearTimeout(timeout);
+  }
+  modelsCache.set(keyFingerprint, { at: Date.now(), value });
   return value;
 }
 
@@ -336,7 +379,12 @@ export async function getStatus(query = {}, options = {}) {
   const auth = Object.hasOwn(options, 'apiKey')
     ? (options.apiKey ? { mode: 'api', apiKey: options.apiKey, baseUrl: options.baseUrl || '' } : { mode: 'desktop' })
     : resolveAuthConfig(dshHome);
-  const balance = auth.mode === 'api' ? await fetchApiBalance({ apiKey: auth.apiKey, baseUrl: options.baseUrl ?? auth.baseUrl, fetchImpl: options.fetchImpl }) : null;
+  const [balance, models] = await Promise.all([
+    (auth.mode === 'api' && auth.provider !== 'opencode-go')
+      ? fetchApiBalance({ apiKey: auth.apiKey, baseUrl: options.baseUrl ?? auth.baseUrl, fetchImpl: options.fetchImpl })
+      : Promise.resolve(null),
+    fetchApiModels({ auth, fetchImpl: options.fetchImpl })
+  ]);
   const swarmUpdated = timestamp(swarmInfo?.data?.updatedAt);
   const isRunning = t => t.status === 'running' && isPidAlive(t.pid) && now - timestamp(t.updatedAt || t.startedAt) <= 15 * 60_000;
   const latestSingle = tasks.slice().sort((a, b) => timestamp(b.updatedAt || b.finishedAt || b.startedAt) - timestamp(a.updatedAt || a.finishedAt || a.startedAt))[0];
@@ -416,9 +464,11 @@ export async function getStatus(query = {}, options = {}) {
 
   return {
     prefs: readPrefs(dshHome),
+    ...publicAuthProfiles(dshHome),
     coordinator: coordinatorFor(conversationId, appDataDirs),
-    tiers: readTierCatalog(PLUGIN_ROOT),
-    authMode: auth.mode === 'api' ? 'API Key' : 'Desktop',
+    tiers: readTierCatalog(PLUGIN_ROOT, auth),
+    models,
+    authMode: auth.mode === 'api' ? (auth.provider === 'opencode-go' ? 'OpenCode Go' : 'API Key') : 'Desktop',
     displayState,
     runningCount,
     swarm: swarmMeta,
@@ -434,8 +484,22 @@ export async function getStatus(query = {}, options = {}) {
 }
 
 export function updatePrefs(body, options = {}) {
-  try { return { ok: true, prefs: writePrefs(options.dshHome || DSH_HOME, body), tiers: readTierCatalog(PLUGIN_ROOT) }; }
+  const dshHome = options.dshHome || DSH_HOME;
+  try {
+    if (Object.hasOwn(body || {}, 'authProfile')) return updateAuthProfile(body, options);
+    return { ok: true, prefs: writePrefs(dshHome, body), tiers: readTierCatalog(PLUGIN_ROOT, resolveAuthConfig(dshHome)) };
+  }
   catch (error) { return { error: String(error.message || error) }; }
+}
+
+async function updateAuthProfile(body, options) {
+  try {
+    if (Object.keys(body).some(key => key !== 'authProfile')) throw new Error('Invalid authentication request');
+    switchAuthProfile(options.dshHome || DSH_HOME, body.authProfile);
+    const status = await getStatus({}, options);
+    const { prefs, authProfile, authProfiles, authOverride, authMode, tiers, models, balance } = status;
+    return { ok: true, prefs, authProfile, authProfiles, authOverride, authMode, tiers, models, balance };
+  } catch { return { error: 'Unable to switch authentication profile' }; }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

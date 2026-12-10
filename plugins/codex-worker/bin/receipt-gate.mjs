@@ -131,7 +131,7 @@ export function redactCredentials(value, extraSecrets = []) {
         text = text.replace(new RegExp(escaped + '(?![ \t]*:)', 'g'), 'REDACTED');
       }
     }
-    return text.replace(/\b(?:sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+)(?![A-Za-z0-9_-])/g, 'REDACTED')
+    return text.replace(/\b(?:oc_sk_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+)(?![A-Za-z0-9_-])/g, 'REDACTED')
       .replace(/\b(Bearer[ \t]+)[A-Za-z0-9._~+\/-]+=*/gi, '$1REDACTED');
   };
   return text.split(/(\r?\n)/).map(line => {

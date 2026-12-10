@@ -141,11 +141,16 @@
       <fieldset id="dshModel" class="model-block dsh divided" aria-label="DSH" disabled>
         <div class="sec-h">DSH</div>
         <div class="model-row"><span class="model-label">Tier</span><div id="dshTiers" class="segments" role="group" aria-label="DSH Tier"></div></div>
+        <div id="dshModelRow" class="model-row" hidden><label class="model-label" for="dshModelSelect">Model</label><select id="dshModelSelect" class="model-select"></select></div>
         <div class="model-row"><span class="model-label">Effort</span><div id="dshEfforts" class="segments" role="group" aria-label="DSH Effort"></div></div>
         <div id="dshModelStatus" class="model-status"></div>
         <div id="dshModelError" class="model-error" role="alert" hidden></div>
       </fieldset>
     </div>
+  </div>
+  <div class="sec">
+    <div class="sec-h"><span class="model-heading">API <span id="apiSummary" class="model-summary">Desktop</span></span><button id="apiToggle" aria-expanded="false" aria-controls="apiBody" aria-label="展开 API">+</button></div>
+    <div id="apiBody" hidden><div class="model-row"><label class="model-label" for="apiSelect">DSH</label><select id="apiSelect" class="model-select" disabled></select></div><div id="apiOverride" class="model-status" hidden></div><div id="apiError" class="model-error" role="alert" hidden></div></div>
   </div>
   <div id="swarmBanner" class="swarm" hidden></div>
   <div class="sec">
@@ -254,7 +259,7 @@ function renderMarkup(id, markup, focusKey) {
 const defaults = { codex: { profile: 'auto', model: '', reasoningEffort: '' }, dsh: { tier: 'auto', effort: '' } };
 const modelState = {
   codex: { prefs: defaults.codex, profiles: [], models: [], pending: [], version: 0, saving: false },
-  dsh: { prefs: defaults.dsh, tiers: [], pending: [], version: 0, saving: false }
+  dsh: { prefs: defaults.dsh, tiers: [], models: [], pending: [], version: 0, saving: false }
 };
 const resetButton = '<button data-reset="auto">恢复 Auto</button>';
 const modelPrefs = (backend) => {
@@ -290,30 +295,74 @@ function renderCodexPrefs() {
   return lockedSummary(label, reasoningEffort, locked);
 }
 function renderDshPrefs() {
-  const { tiers } = modelState.dsh;
-  const { tier, effort } = modelPrefs('dsh');
+  const { tiers, models } = modelState.dsh;
+  const { tier, model = '', effort } = modelPrefs('dsh');
   renderMarkup('dshTiers', ['auto', 'flash', 'pro'].map(id => {
     const entry = tiers.find(t => t.id === id);
     const disabled = id !== 'auto' && (!entry || entry.available === false);
-    return `<button data-tier="${esc(id)}" aria-pressed="${esc(tier === id)}"${disabled ? ' disabled' : ''} title="${esc(id === 'auto' ? '自动按任务选档' : entry?.model || '不可用')}">${esc(id === 'auto' ? 'Auto' : id)}</button>`;
+    const active = !model && tier === id;
+    return `<button data-tier="${esc(id)}" aria-pressed="${esc(active)}"${disabled ? ' disabled' : ''} title="${esc(id === 'auto' ? '自动按任务选档' : entry?.model || '不可用')}">${esc(id === 'auto' ? 'Auto' : id)}</button>`;
   }).join(''), 'tier');
+  const modelRow = $('dshModelRow');
+  const modelSelect = $('dshModelSelect');
+  const discovered = Array.isArray(models) ? models : [];
+  if (modelRow && modelSelect) {
+    const showModels = discovered.length > 0 || Boolean(model);
+    modelRow.hidden = !showModels;
+    if (showModels) {
+      const ids = discovered.map(m => typeof m === 'string' ? { id: m, name: m } : m);
+      if (model && !ids.some(m => m.id === model)) ids.unshift({ id: model, name: `${model}（已保存）` });
+      const opts = [`<option value="">Auto（跟随 Tier）</option>`, ...ids.map(m => `<option value="${esc(m.id)}">${esc(m.name && m.name !== m.id ? `${m.id} · ${m.name}` : m.id)}</option>`)].join('');
+      renderMarkup('dshModelSelect', opts);
+      modelSelect.value = model || '';
+    }
+  }
   renderEfforts('dshEfforts', ['', 'low', 'high', 'max'], effort);
-  const locked = tier !== 'auto' || !!effort;
+  const locked = tier !== 'auto' || !!model || !!effort;
   const entry = tiers.find(t => t.id === tier);
-  const detail = entry?.model || (tier === 'auto' ? '自动' : '未知模型');
-  const note = tier === 'pro' && effort === 'low' ? '（pro 实际按 high 执行）' : '';
+  const detail = model || entry?.model || (tier === 'auto' ? '自动' : '未知模型');
+  const label = model || tier;
+  const note = !model && tier === 'pro' && effort === 'low' ? '（pro 实际按 high 执行）' : '';
   $('dshModelStatus').classList.toggle('locked', locked);
-  renderMarkup('dshModelStatus', locked ? `覆盖生效：${esc(tier)} (${esc(detail)}) · ${esc(effort || '默认')}${note} ${resetButton}` : '自动按任务选档', 'reset');
-  return lockedSummary(tier === 'auto' ? 'Auto' : tier, effort, locked);
+  renderMarkup('dshModelStatus', locked ? `覆盖生效：${esc(model ? detail : `${tier} (${detail})`)} · ${esc(effort || '默认')}${note} ${resetButton}` : '自动按任务选档', 'reset');
+  return lockedSummary(model || (tier === 'auto' ? 'Auto' : tier), effort, locked);
 }
 function renderPrefs() {
   setText('modelSummary', `Codex: ${renderCodexPrefs()} · DSH: ${renderDshPrefs()}`);
 }
+function renderAuth(data) {
+  if (!data?.authProfiles) return;
+  const profiles = data.authProfiles;
+  const active = profiles.find(p => p.id === data.authProfile);
+  setText('apiSummary', `${active?.label || data.authProfile || 'Desktop'}${data.authOverride ? ` · ${data.authOverride} override` : ''}`);
+  renderMarkup('apiSelect', profiles.map(p => `<option value="${esc(p.id)}">${esc(p.label)}${p.keyHint ? ` · ${esc(p.keyHint)}` : ''}</option>`).join(''));
+  $('apiSelect').value = data.authProfile;
+  $('apiSelect').disabled = false;
+  $('apiOverride').hidden = !data.authOverride;
+  setText('apiOverride', data.authOverride ? `${data.authOverride} 环境变量覆盖当前配置` : '');
+}
+$('apiToggle').onclick = () => {
+  const open = $('apiBody').hidden;
+  $('apiBody').hidden = !open;
+  $('apiSummary').hidden = open;
+  $('apiToggle').textContent = open ? '−' : '+';
+  $('apiToggle').setAttribute('aria-expanded', String(open));
+  $('apiToggle').setAttribute('aria-label', open ? '折叠 API' : '展开 API');
+};
+$('apiSelect').onchange = async ({ target }) => {
+  $('apiSelect').disabled = true; $('apiError').hidden = true; modelState.dsh.version++;
+  try {
+    const result = await requestJson('/api/prefs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ backend: 'dsh', authProfile: target.value }) });
+    if (!result.ok || result.backend !== 'dsh') throw new Error(result.error || 'Invalid response');
+    applyPrefs('dsh', result); renderAuth(result); renderPrefs(); renderDshStats({ ...statuses.dsh, ...result, available: true });
+  } catch (error) { $('apiError').textContent = `保存失败：${error.message}`; $('apiError').hidden = false; }
+  finally { modelState.dsh.version++; $('apiSelect').disabled = false; }
+};
 function applyPrefs(backend, data) {
   if (!data?.prefs) return;
   const state = modelState[backend];
   state.prefs = { ...defaults[backend], ...data.prefs };
-  for (const key of backend === 'codex' ? ['profiles', 'models'] : ['tiers']) {
+  for (const key of backend === 'codex' ? ['profiles', 'models'] : ['tiers', 'models']) {
     if (data[key]) state[key] = data[key];
   }
 }
@@ -366,8 +415,15 @@ for (const [backend, effort] of [['codex', 'reasoningEffort'], ['dsh', 'effort']
 }
 $('dshTiers').onclick = ({ target }) => {
   const button = target.closest('[data-tier]');
-  if (button && !button.disabled) return submitPrefs('dsh', { tier: button.dataset.tier });
+  if (button && !button.disabled) {
+    const patch = { tier: button.dataset.tier };
+    if (modelPrefs('dsh').model) patch.model = '';
+    return submitPrefs('dsh', patch);
+  }
 };
+if ($('dshModelSelect')) {
+  $('dshModelSelect').onchange = ({ target: { value } }) => submitPrefs('dsh', value ? { tier: 'auto', model: value } : { model: '' });
+}
 $('modelToggle').onclick = () => {
   const open = $('modelBody').hidden;
   $('modelBody').hidden = !open;
@@ -396,9 +452,9 @@ function renderDshStats(data) {
   const auth = $('auth');
   auth.hidden = !data?.available;
   if (!data?.available) { renderMarkup('dshStats', unavailable(data)); return; }
-  const api = data.authMode === 'API Key';
+  const api = data.authMode === 'API Key' || data.authMode === 'OpenCode Go';
   const balance = data.balance;
-  const label = api ? (balance?.formatted ? `API · ${balance.formatted}` : 'API') : 'Desktop';
+  const label = api ? (balance?.formatted ? `API · ${balance.formatted}` : (data.authMode === 'OpenCode Go' ? 'OpenCode Go' : 'API')) : 'Desktop';
   const balanceDetail = api && balance ? `granted ${balance.granted} ${balance.currency} · topped_up ${balance.toppedUp} ${balance.currency}` : label;
   renderMarkup('auth', `<span title="${esc(balanceDetail)}">${esc(label)}</span>`);
   const summary = data.summary || {};
@@ -577,10 +633,11 @@ $('filterReports').onclick = () => { boardFilter = 'reports'; renderBoard(); };
 $('agentFilter').onclick = () => selectAgent(null);
 
 let scope = '';
-function render(data) {
+function render(data, updateAuth = true) {
   statuses = data.backends || {};
   renderQuota(statuses.codex);
   renderDshStats(statuses.dsh);
+  if (updateAuth) renderAuth(statuses.dsh);
   renderSwarm(statuses);
   for (const backend of backends) $(`${backend}Model`).disabled = !statuses[backend]?.available;
   const running = backends.reduce((total, backend) => total + (statuses[backend]?.available ? Number(statuses[backend].runningCount) || 0 : 0), 0);
@@ -626,7 +683,7 @@ async function load() {
       if (!state.saving && versions[i] === state.version) applyPrefs(backend, data.backends?.[backend]);
     });
     renderPrefs();
-    render(data);
+    render(data, versions[backends.indexOf('dsh')] === modelState.dsh.version);
     $('error').hidden = true;
   } catch (error) {
     if (current()) { setText('error', error.message || error); $('error').hidden = false; }

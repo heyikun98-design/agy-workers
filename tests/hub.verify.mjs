@@ -153,6 +153,14 @@ assert.deepEqual(await updatePrefs({ backend: 'codex', profile: 'sol' }, prefsOp
 assert.deepEqual(await updatePrefs({ backend: 'dsh', tier: 'flash' }, prefsOptions), {
   backend: 'dsh', ok: true, prefs: dshData.prefs, tiers: dshData.tiers
 });
+const profileSwitch = await updatePrefs({ backend: 'dsh', authProfile: 'desktop' }, {
+  dshModule: { updatePrefs(patch) { assert.deepEqual(patch, { authProfile: 'desktop' }); return { ok: true, authProfile: 'desktop', authProfiles: [{ id: 'desktop', label: 'Desktop' }] }; } }
+});
+assert.equal(profileSwitch.backend, 'dsh');
+assert.equal(profileSwitch.authProfile, 'desktop');
+const profileStatus = await getStatus(query, { codexModule: statusModule({}), dshModule: statusModule({ ...dshStatus, authProfile: 'desktop', authProfiles: profileSwitch.authProfiles }) });
+assert.equal(profileStatus.backends.dsh.authProfile, 'desktop');
+assert.deepEqual(profileStatus.backends.dsh.authProfiles, profileSwitch.authProfiles);
 assert.deepEqual(await updatePrefs({ backend: 'other' }), { error: 'Invalid backend' });
 assert.deepEqual(await updatePrefs(), { error: 'Invalid backend' });
 assert.deepEqual(await updatePrefs({ backend: 'dsh' }, { dshModule }), { error: 'backend unavailable' });
