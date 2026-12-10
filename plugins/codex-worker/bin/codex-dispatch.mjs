@@ -467,6 +467,26 @@ function recordWorkerCompletion(worker, result) {
   worker.landBlockReasons = [...gate.reasons, ...(captureFailed ? ['snapshot_capture_failed'] : [])];
 }
 
+// Shared add/wake run finalization: state/usage/receipt/output/gate/board/batch
+// entry. Callers keep their own usage policy (add stores the run's usage, wake
+// accumulates) and diff cwd so both subcommands retain their exact contracts.
+function finalizeSwarmWorkerRun(ctx, worker, res, { usage, diffCwd }) {
+  worker.sessionId = res.sessionId || worker.sessionId;
+  worker.usage = usage;
+  worker.state = res.blocked ? 'blocked' : (res.exitCode === 0 ? 'waiting' : 'failed');
+  if (res.blocked) worker.blockedReason = res.blockedReason; else delete worker.blockedReason;
+  worker.pid = null;
+  worker.elapsedSec = res.elapsedSec;
+  worker.finishedAt = Date.now();
+  const diff = worker.workspace === 'share' ? getGitDiffStat(diffCwd) : { diffStat: '', diffStatSummary: '' };
+  worker.diffStat = diff.diffStat;
+  persistWorkerOutput(ctx.dir, worker, res);
+  recordWorkerCompletion(worker, res);
+  saveSwarmWorker(ctx.file, worker.name, worker);
+  postToBoard(ctx.boardFile, worker.name, compactWorkerResult(worker, res, diff.diffStatSummary));
+  return diff;
+}
+
 async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
   const codexBin = findCodexBin();
   const specs = preParsedSpecs || parseSwarmSpecs(opts);
@@ -558,20 +578,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       });
 
       const cur = ctx.data.workers[w.name];
-      cur.sessionId = res.sessionId || cur.sessionId;
-      cur.usage = res.usage;
-      cur.state = res.blocked ? 'blocked' : (res.exitCode === 0 ? 'waiting' : 'failed');
-      if (res.blocked) cur.blockedReason = res.blockedReason; else delete cur.blockedReason;
-      cur.pid = null;
-      cur.elapsedSec = res.elapsedSec;
-      cur.finishedAt = Date.now();
-      const diff = w.workspace === 'share' ? getGitDiffStat(w.taskCwd) : { diffStat: '', diffStatSummary: '' };
-      cur.diffStat = diff.diffStat;
-      persistWorkerOutput(ctx.dir, cur, res);
-      recordWorkerCompletion(cur, res);
-      saveSwarmWorker(ctx.file, w.name, cur);
-
-      postToBoard(ctx.boardFile, w.name, compactWorkerResult(cur, res, diff.diffStatSummary));
+      const diff = finalizeSwarmWorkerRun(ctx, cur, res, { usage: res.usage, diffCwd: w.taskCwd });
       results[idx] = { ...w, ...res, diffStatSummary: diff.diffStatSummary, diffStat: cur.diffStat, sessionId: cur.sessionId };
     }
   }
@@ -634,6 +641,290 @@ function cleanupWorktreeAfterLand(ctx, w, repoRoot) {
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
+}
+
+function handleSwarmStatus(ctx) {
+  const wList = Object.values(ctx.data.workers);
+  const lines = [
+    `## Swarm: ${ctx.data.title} (${ctx.data.swarmId})`,
+    `Goal: ${ctx.data.goal || '—'}`,
+    `Board: ${ctx.boardFile}`,
+    `\n### Roster (${wList.length})`
+  ];
+  for (const w of wList) {
+    let wtNote = '';
+    let snap = null;
+    if (w.workspace === 'share' && w.state !== 'killed' && w.worktreePath && existsSync(w.worktreePath)) {
+      try {
+        snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
+        const drift = gitText(ctx.data.cwd, ['rev-list', '--count', `${w.baseSha}..HEAD`]);
+        const state = receiptMatches(w, snap) ? 'landed' : (snap.isEmpty && snap.commitsAhead === 0 && !snap.untrackedFiles.length ? 'clean' : 'dirty');
+        wtNote = ` | wt: ${state} age=${ageLabel(Date.now() - (w.worktreeCreatedAt || w.startedAt || Date.now()))} mainDrift=${drift} ahead=${snap.commitsAhead} untracked=${snap.untrackedFiles.length}`;
+      } catch (e) { wtNote = ` | wt: unknown (${e.message})`; }
+    }
+    lines.push(`- @${w.name} [${w.state}] (${w.profile}${modelLabel(w.model)}, ${w.sandbox}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount ? `, wakes=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? ` | gate=${formatGateTag(w, snap)}` : ''})`);
+  }
+  const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8'));
+  lines.push(`\n### Board (recent)\n${boardTail}`);
+  console.log(lines.join('\n'));
+}
+
+async function handleSwarmWake(ctx, opts) {
+  const codexBin = findCodexBin();
+  let targets = [];
+  if (opts.name) {
+    const msg = opts.message || readInput(opts.inputFile).trim();
+    targets = [{ name: opts.name, message: msg, fresh: opts.fresh }];
+  } else {
+    const parsed = JSON.parse(readInput(opts.inputFile).trim());
+    targets = Array.isArray(parsed) ? parsed : [parsed];
+  }
+
+  if (opts.model !== undefined) normalizeModel(opts.model);
+  for (const t of targets) {
+    if (!t || typeof t !== 'object' || Array.isArray(t)) throw new Error('Each wake target must be a JSON object.');
+    if (Object.hasOwn(t, 'model')) normalizeModel(t.model);
+  }
+  const results = new Array(targets.length);
+  let cursor = 0;
+
+  async function wakeWorker() {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= targets.length) break;
+      const t = targets[idx];
+      const w = ctx.data.workers[t.name];
+      if (!w || w.state === 'killed') {
+        results[idx] = { name: t.name, exitCode: 1, elapsedSec: '0.0', stdout: '', stderrTail: `Worker @${t.name} not found or already killed.` };
+        continue;
+      }
+      const selection = resolveWorkerSelection(CODEX_HOME, { profile: t.profile || w.profile, model: t.model ?? opts.model ?? w.model, reasoningEffort: t.reasoningEffort || opts.reasoningEffort });
+      const profile = selection.profile;
+      const model = normalizeModel(selection.model || undefined);
+      const reasoningEffort = normalizeEffort(selection.reasoningEffort);
+      const fresh = opts.fresh || t.fresh === true;
+      if (fresh) w.sessionId = '';
+      w.wakeCount = (w.wakeCount || 0) + 1;
+      if (w.wakeCount >= 2 && !fresh) console.error(`@${w.name}: consider recording a summary or using --fresh.`);
+      const prevUsage = w.usage || {};
+      w.profile = profile;
+      w.model = model;
+      const startWake = () => {
+        const latestWorker = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
+        if (!latestWorker || latestWorker.state === 'killed' || latestWorker.state === 'working') throw new Error(`Worker @${w.name} is no longer available for wake.`);
+        w.executionId = latestWorker.executionId || randomUUID().replaceAll('-', '').slice(0, 12);
+        w.outputPath = '';
+        w.outputError = undefined;
+        w.runAttempt = latestWorker.runAttempt;
+        w.landReceipt = latestWorker.landReceipt;
+        w.state = 'working';
+        Object.assign(w, { runAttempt: Number(w.runAttempt || 0) + 1, receipt: null, receiptOutcome: '', completionSnapshot: null, previewSnapshot: null, landEligible: false, landBlockReasons: ['worker_running'] });
+        w.pid = process.pid;
+        w.startedAt = Date.now();
+        w.updatedAt = Date.now();
+        saveSwarmWorker(ctx.file, w.name, w);
+      };
+      if (w.workspace === 'share') {
+        const repoRoot = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
+        const landLock = join(resolve(repoRoot, gitText(repoRoot, ['rev-parse', '--git-common-dir'])), 'swarm-land.lock');
+        withDirLock(landLock, startWake);
+      } else startWake();
+
+      postToBoard(ctx.boardFile, 'coordinator', `@${w.name} (${profile}${modelLabel(model)}): ${t.message}`);
+      const prompt = [
+        `Coordinator woke @${w.name} (re-read shared board ${ctx.boardFile} on demand ONLY if you need updated cross-member contracts):`,
+        t.message,
+        ...SWARM_RECEIPT_PROMPT_LINES
+      ].join('\n');
+
+      const res = await runSingleCodex({
+        codexBin,
+        profile,
+        model,
+        reasoningEffort,
+        sandbox: w.sandbox,
+        cwd: w.cwd,
+        title: `@${w.name}`,
+        prompt,
+        sessionId: w.sessionId,
+        skipGitCheck: !isGitRepo(w.cwd),
+        timeoutSec: t.timeout || opts.timeout,
+        maxChars: Infinity,
+        label: w.name,
+        onProgress: ({ sessionId, usage }) => {
+          w.sessionId = sessionId || w.sessionId;
+          w.usage = addUsage(prevUsage, usage);
+          w.updatedAt = Date.now();
+          saveSwarmWorker(ctx.file, w.name, w);
+        }
+      });
+
+      const diff = finalizeSwarmWorkerRun(ctx, w, res, { usage: addUsage(prevUsage, res.usage), diffCwd: w.cwd });
+      results[idx] = { name: w.name, profile, model, ...res, diffStatSummary: diff.diffStatSummary, diffStat: w.diffStat };
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(opts.concurrency, targets.length) }, () => wakeWorker()));
+  let anyFailed = false;
+  const lines = [`## Codex Swarm Wake (${results.length} workers)`];
+  for (const r of results) {
+    const ok = r.exitCode === 0;
+    if (!ok) anyFailed = true;
+    lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.profile || 'default'}${modelLabel(r.model)}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
+    if (r.stdout) lines.push(r.stdout);
+    lines.push(outputReference(r));
+    const completed = ctx.data.workers[r.name];
+    if (completed?.workspace === 'share' && !completed.landEligible) lines.push(`Gate: INELIGIBLE (${completed.landBlockReasons.join(', ')})`);
+    if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
+    if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
+  }
+  console.log(renderSwarmBatch(lines.join('\n'), results, ctx));
+  if (anyFailed) process.exit(1);
+}
+
+function handleSwarmLand(ctx, opts) {
+  const expectedSha = opts.expectedPatchSha256 ? String(opts.expectedPatchSha256).trim().toLowerCase() : '';
+  if (opts.hasExpectedPatchSha256 && !/^[0-9a-f]{64}$/.test(expectedSha)) throw new Error('Invalid --expected-patch-sha256 value.');
+  if (opts.killAfterLand && !opts.apply) throw new Error('--kill requires --apply');
+  let w = ctx.data.workers[opts.name];
+  if (!w || w.state === 'killed' || !w.worktreePath || !existsSync(w.worktreePath)) throw new Error(`Worker @${opts.name} has no active share worktree.`);
+  const patchFile = join(ctx.dir, 'patches', `${w.name}.patch`);
+  if (!opts.apply) {
+    const snapshot = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: opts.allowLarge ? Infinity : 5 * 1024 * 1024 });
+    mkdirSync(dirname(patchFile), { recursive: true });
+    writeFileSync(patchFile, snapshot.patchBuffer);
+    const gate = evaluateLandingGate(w, snapshot, { expectedPatchSha256: expectedSha, allowUnverified: Boolean(opts.allowUnverified) });
+    const previewAttempt = Number(w.runAttempt || 0);
+    const previewMeta = captureSnapshotMeta(snapshot, previewAttempt);
+    withDirLock(`${ctx.file}.lock`, () => {
+      const latest = JSON.parse(readFileSync(ctx.file, 'utf8'));
+      const current = latest.workers[w.name];
+      if (current && Number(current.runAttempt || 0) === previewAttempt && current.state !== 'working' && current.state !== 'killed') {
+        current.previewSnapshot = previewMeta;
+        writeSwarm(ctx.file, latest);
+      }
+    });
+    if (!gate.ok) console.log(gate.message);
+    console.log(`Exported ${patchFile} (${snapshot.touchedPaths.length} files, ${snapshot.commitsAhead} commits ahead, sha256=${snapshot.patchSha256})`);
+    return;
+  }
+  const repoRoot = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
+  const lockPath = join(resolve(repoRoot, gitText(repoRoot, ['rev-parse', '--git-common-dir'])), 'swarm-land.lock');
+  withDirLock(lockPath, () => {
+    const latest = JSON.parse(readFileSync(ctx.file, 'utf8'));
+    w = latest.workers[opts.name];
+    ctx.data = latest;
+    const activeGate = evaluateLandingGate(w, null, { allowUnverified: true });
+    if (!activeGate.ok) throw new Error(activeGate.message);
+    const snapshot = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: opts.allowLarge ? Infinity : 5 * 1024 * 1024 });
+    const latestAfterSnap = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
+    if (!latestAfterSnap || latestAfterSnap.state === 'working' || latestAfterSnap.state === 'killed' || Number(latestAfterSnap.runAttempt || 0) !== Number(w.runAttempt || 0)) {
+      throw new Error('Worker changed during landing snapshot; refusing to apply.');
+    }
+    const gate = evaluateLandingGate(w, snapshot, { expectedPatchSha256: expectedSha, allowUnverified: opts.allowUnverified });
+    if (!gate.ok) throw new Error(gate.message);
+    const targetHead = gitText(repoRoot, ['rev-parse', 'HEAD']);
+    if (targetHead !== snapshot.baseSha && !opts.allowDrift) throw new Error(`Main HEAD drifted from ${snapshot.baseSha} to ${targetHead}; use --allow-drift to review and proceed.`);
+    const dirty = dirtyPaths(repoRoot);
+    const collisions = dirty.filter(p => snapshot.touchedPaths.some(t => pathsCollide(p, t)));
+    if (collisions.length) throw new Error(`Main workspace has conflicting changes: ${collisions.join(', ')}`);
+    if (dirty.length) console.error(`Warning: main workspace has unrelated changes: ${dirty.join(', ')}`);
+    if (snapshot.isEmpty) {
+      if (snapshot.commitsAhead) throw new Error(`Snapshot is empty but ${snapshot.commitsAhead} empty or offsetting commits exist; refusing to lose history.`);
+      console.log(`No changes in @${w.name} worktree.`);
+      if (opts.killAfterLand) {
+        const cleanup = cleanupWorktreeAfterLand(ctx, w, repoRoot);
+        if (cleanup.ok) console.log(`Removed ${w.worktreePath}`);
+        else console.log(`KILL_FAILED: ${w.worktreePath} (${cleanup.error})`);
+      }
+      return;
+    }
+    mkdirSync(dirname(patchFile), { recursive: true });
+    const applyPatchFile = `${patchFile}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(applyPatchFile, snapshot.patchBuffer);
+    try {
+      git(repoRoot, ['apply', '--check', '--whitespace=nowarn', applyPatchFile], { stdio: 'inherit' });
+      w.landReceipt = { baseSha: snapshot.baseSha, sourceHead: snapshot.sourceHead, patchSha256: snapshot.patchSha256, targetHead, attempt: Number(w.runAttempt || 0), receiptStatus: w.receipt?.status || 'MISSING', unverifiedOverride: gate.unverifiedOverride, state: 'prepared', at: Date.now() };
+      saveSwarmWorker(ctx.file, w.name, { landReceipt: w.landReceipt });
+      git(repoRoot, ['apply', '--whitespace=nowarn', applyPatchFile], { stdio: 'inherit' });
+    } finally {
+      try { rmSync(applyPatchFile, { force: true }); } catch (err) {
+        console.error(`Warning: failed to remove temporary patch ${applyPatchFile}: ${err.message || err}`);
+      }
+    }
+    w.landReceipt = { ...w.landReceipt, state: 'applied', appliedAt: Date.now() };
+    saveSwarmWorker(ctx.file, w.name, { landReceipt: w.landReceipt });
+    postToBoard(ctx.boardFile, 'coordinator', `Landed @${w.name} patch into main workspace (${snapshot.patchSha256}).`);
+    console.log(`Applied ${patchFile} cleanly into ${repoRoot}`);
+    if (opts.killAfterLand) {
+      const cleanup = cleanupWorktreeAfterLand(ctx, w, repoRoot);
+      if (cleanup.ok) console.log(`Removed ${w.worktreePath}`);
+      else console.log(`LANDED; KILL_FAILED: ${w.worktreePath} (${cleanup.error})`);
+    }
+  });
+}
+
+function handleSwarmPrune(opts) {
+  const hours = opts.maxAgeHours === undefined ? 24 : opts.maxAgeHours;
+  if (!Number.isFinite(hours) || hours < 0) throw new Error('--max-age-hours must be a non-negative number.');
+  const swarmIds = opts.swarmId ? [opts.swarmId] : (existsSync(SWARMS_DIR) ? readdirSync(SWARMS_DIR, { withFileTypes: true }) : []).filter(x => x.isDirectory()).map(x => x.name);
+  const affected = new Set();
+  let refused = false;
+  for (const id of swarmIds) {
+    let item;
+    try { item = loadCurrentSwarm(id); } catch { continue; }
+    const treeDir = join(item.dir, 'worktrees');
+    if (!existsSync(treeDir)) continue;
+    for (const entry of readdirSync(treeDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const path = join(treeDir, entry.name);
+      const w = Object.values(item.data.workers || {}).find(x => x.worktreePath && resolve(x.worktreePath) === resolve(path));
+      const age = Date.now() - (w?.worktreeCreatedAt || lstatSync(path).mtimeMs);
+      if (w && w.state !== 'killed' && (!opts.stale || age < hours * 3600000)) continue;
+      if (isPidAlive(w?.pid)) { console.log(`Skipped ${path}: worker PID is alive.`); continue; }
+      if (!w) {
+        console.error(`Skipped ${path}: no worker record; refusing to prune orphan worktree.`);
+        refused = true; continue;
+      }
+      if (!w.baseSha) {
+        console.error(`Skipped ${path}: worker record is missing baseSha; refusing to prune.`);
+        refused = true; continue;
+      }
+      let base;
+      try { base = gitText(item.data.cwd, ['rev-parse', '--verify', '--quiet', `${w.baseSha}^{commit}`]); }
+      catch {
+        console.error(`Skipped ${path}: invalid baseSha "${w.baseSha}"; refusing to prune.`);
+        refused = true; continue;
+      }
+      let sourceHead;
+      try { sourceHead = gitText(path, ['rev-parse', 'HEAD']); }
+      catch (e) {
+        console.error(`Skipped ${path}: cannot read worktree HEAD (${e.message}); refusing to prune.`);
+        refused = true; continue;
+      }
+      if (sourceHead !== base) {
+        console.error(`Skipped ${path}: worktree HEAD ${sourceHead} does not match recorded baseSha ${base}; refusing to prune.`);
+        refused = true; continue;
+      }
+      try {
+        const snap = buildWorktreeSnapshot(path, base, { maxUntrackedBytes: Infinity });
+        if (!snap.isEmpty || snap.commitsAhead || snap.untrackedFiles.length || dirtyPaths(path).length) {
+          console.log(`Skipped ${path}: dirty, unlanded or ahead.`); continue;
+        }
+        console.log(`${opts.dryRun ? 'Would prune' : 'Pruning'} ${path}`);
+        if (!opts.dryRun) {
+          git(item.data.cwd, ['worktree', 'remove', path], { stdio: ['ignore', 'ignore', 'pipe'] });
+          affected.add(item.data.cwd);
+          if (w.state !== 'killed') { w.state = 'killed'; w.pid = null; w.finishedAt = Date.now(); saveSwarmWorker(item.file, w.name, w); }
+        }
+      } catch (e) { console.error(`Skipped ${path}: ${e.message}`); }
+    }
+  }
+  for (const cwd of affected) {
+    try { git(cwd, ['worktree', 'prune'], { stdio: ['ignore', 'ignore', 'pipe'] }); }
+    catch (e) { console.error(`Worktree prune failed for ${cwd}: ${e.message}`); }
+  }
+  if (refused) process.exitCode = 1;
 }
 
 async function handleSwarm(argv) {
@@ -752,32 +1043,7 @@ async function handleSwarm(argv) {
     return;
   }
 
-  if (action === 'status') {
-    const wList = Object.values(ctx.data.workers);
-    const lines = [
-      `## Swarm: ${ctx.data.title} (${ctx.data.swarmId})`,
-      `Goal: ${ctx.data.goal || '—'}`,
-      `Board: ${ctx.boardFile}`,
-      `\n### Roster (${wList.length})`
-    ];
-    for (const w of wList) {
-      let wtNote = '';
-      let snap = null;
-      if (w.workspace === 'share' && w.state !== 'killed' && w.worktreePath && existsSync(w.worktreePath)) {
-        try {
-          snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
-          const drift = gitText(ctx.data.cwd, ['rev-list', '--count', `${w.baseSha}..HEAD`]);
-          const state = receiptMatches(w, snap) ? 'landed' : (snap.isEmpty && snap.commitsAhead === 0 && !snap.untrackedFiles.length ? 'clean' : 'dirty');
-          wtNote = ` | wt: ${state} age=${ageLabel(Date.now() - (w.worktreeCreatedAt || w.startedAt || Date.now()))} mainDrift=${drift} ahead=${snap.commitsAhead} untracked=${snap.untrackedFiles.length}`;
-        } catch (e) { wtNote = ` | wt: unknown (${e.message})`; }
-      }
-      lines.push(`- @${w.name} [${w.state}] (${w.profile}${modelLabel(w.model)}, ${w.sandbox}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount ? `, wakes=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? ` | gate=${formatGateTag(w, snap)}` : ''})`);
-    }
-    const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8'));
-    lines.push(`\n### Board (recent)\n${boardTail}`);
-    console.log(lines.join('\n'));
-    return;
-  }
+  if (action === 'status') { handleSwarmStatus(ctx); return; }
 
   if (action === 'add') {
     const out = await runSwarmAdd(ctx, opts);
@@ -786,215 +1052,8 @@ async function handleSwarm(argv) {
     return;
   }
 
-  if (action === 'wake') {
-    const codexBin = findCodexBin();
-    let targets = [];
-    if (opts.name) {
-      const msg = opts.message || readInput(opts.inputFile).trim();
-      targets = [{ name: opts.name, message: msg, fresh: opts.fresh }];
-    } else {
-      const parsed = JSON.parse(readInput(opts.inputFile).trim());
-      targets = Array.isArray(parsed) ? parsed : [parsed];
-    }
-
-    if (opts.model !== undefined) normalizeModel(opts.model);
-    for (const t of targets) {
-      if (!t || typeof t !== 'object' || Array.isArray(t)) throw new Error('Each wake target must be a JSON object.');
-      if (Object.hasOwn(t, 'model')) normalizeModel(t.model);
-    }
-    const results = new Array(targets.length);
-    let cursor = 0;
-
-    async function wakeWorker() {
-      while (true) {
-        const idx = cursor++;
-        if (idx >= targets.length) break;
-        const t = targets[idx];
-        const w = ctx.data.workers[t.name];
-        if (!w || w.state === 'killed') {
-          results[idx] = { name: t.name, exitCode: 1, elapsedSec: '0.0', stdout: '', stderrTail: `Worker @${t.name} not found or already killed.` };
-          continue;
-        }
-        const selection = resolveWorkerSelection(CODEX_HOME, { profile: t.profile || w.profile, model: t.model ?? opts.model ?? w.model, reasoningEffort: t.reasoningEffort || opts.reasoningEffort });
-        const profile = selection.profile;
-        const model = normalizeModel(selection.model || undefined);
-        const reasoningEffort = normalizeEffort(selection.reasoningEffort);
-        const fresh = opts.fresh || t.fresh === true;
-        if (fresh) w.sessionId = '';
-        w.wakeCount = (w.wakeCount || 0) + 1;
-        if (w.wakeCount >= 2 && !fresh) console.error(`@${w.name}: consider recording a summary or using --fresh.`);
-        const prevUsage = w.usage || {};
-        w.profile = profile;
-        w.model = model;
-        const startWake = () => {
-          const latestWorker = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
-          if (!latestWorker || latestWorker.state === 'killed' || latestWorker.state === 'working') throw new Error(`Worker @${w.name} is no longer available for wake.`);
-          w.executionId = latestWorker.executionId || randomUUID().replaceAll('-', '').slice(0, 12);
-          w.outputPath = '';
-          w.outputError = undefined;
-          w.runAttempt = latestWorker.runAttempt;
-          w.landReceipt = latestWorker.landReceipt;
-          w.state = 'working';
-          Object.assign(w, { runAttempt: Number(w.runAttempt || 0) + 1, receipt: null, receiptOutcome: '', completionSnapshot: null, previewSnapshot: null, landEligible: false, landBlockReasons: ['worker_running'] });
-          w.pid = process.pid;
-          w.startedAt = Date.now();
-          w.updatedAt = Date.now();
-          saveSwarmWorker(ctx.file, w.name, w);
-        };
-        if (w.workspace === 'share') {
-          const repoRoot = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
-          const landLock = join(resolve(repoRoot, gitText(repoRoot, ['rev-parse', '--git-common-dir'])), 'swarm-land.lock');
-          withDirLock(landLock, startWake);
-        } else startWake();
-
-        postToBoard(ctx.boardFile, 'coordinator', `@${w.name} (${profile}${modelLabel(model)}): ${t.message}`);
-        const prompt = [
-          `Coordinator woke @${w.name} (re-read shared board ${ctx.boardFile} on demand ONLY if you need updated cross-member contracts):`,
-          t.message,
-          ...SWARM_RECEIPT_PROMPT_LINES
-        ].join('\n');
-
-        const res = await runSingleCodex({
-          codexBin,
-          profile,
-          model,
-          reasoningEffort,
-          sandbox: w.sandbox,
-          cwd: w.cwd,
-          title: `@${w.name}`,
-          prompt,
-          sessionId: w.sessionId,
-          skipGitCheck: !isGitRepo(w.cwd),
-          timeoutSec: t.timeout || opts.timeout,
-          maxChars: Infinity,
-          label: w.name,
-          onProgress: ({ sessionId, usage }) => {
-            w.sessionId = sessionId || w.sessionId;
-            w.usage = addUsage(prevUsage, usage);
-            w.updatedAt = Date.now();
-            saveSwarmWorker(ctx.file, w.name, w);
-          }
-        });
-
-        w.sessionId = res.sessionId || w.sessionId;
-        w.usage = addUsage(prevUsage, res.usage);
-        w.state = res.blocked ? 'blocked' : (res.exitCode === 0 ? 'waiting' : 'failed');
-        if (res.blocked) w.blockedReason = res.blockedReason; else delete w.blockedReason;
-        w.pid = null;
-        w.elapsedSec = res.elapsedSec;
-        w.finishedAt = Date.now();
-        const diff = w.workspace === 'share' ? getGitDiffStat(w.cwd) : { diffStat: '', diffStatSummary: '' };
-        w.diffStat = diff.diffStat;
-        persistWorkerOutput(ctx.dir, w, res);
-        recordWorkerCompletion(w, res);
-        saveSwarmWorker(ctx.file, w.name, w);
-
-        postToBoard(ctx.boardFile, w.name, compactWorkerResult(w, res, diff.diffStatSummary));
-        results[idx] = { name: w.name, profile, model, ...res, diffStatSummary: diff.diffStatSummary, diffStat: w.diffStat };
-      }
-    }
-
-    await Promise.all(Array.from({ length: Math.min(opts.concurrency, targets.length) }, () => wakeWorker()));
-    let anyFailed = false;
-    const lines = [`## Codex Swarm Wake (${results.length} workers)`];
-    for (const r of results) {
-      const ok = r.exitCode === 0;
-      if (!ok) anyFailed = true;
-      lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.profile || 'default'}${modelLabel(r.model)}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
-      if (r.stdout) lines.push(r.stdout);
-      lines.push(outputReference(r));
-      const completed = ctx.data.workers[r.name];
-      if (completed?.workspace === 'share' && !completed.landEligible) lines.push(`Gate: INELIGIBLE (${completed.landBlockReasons.join(', ')})`);
-      if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
-      if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
-    }
-    console.log(renderSwarmBatch(lines.join('\n'), results, ctx));
-    if (anyFailed) process.exit(1);
-    return;
-  }
-
-  if (action === 'land') {
-    const expectedSha = opts.expectedPatchSha256 ? String(opts.expectedPatchSha256).trim().toLowerCase() : '';
-    if (opts.hasExpectedPatchSha256 && !/^[0-9a-f]{64}$/.test(expectedSha)) throw new Error('Invalid --expected-patch-sha256 value.');
-    if (opts.killAfterLand && !opts.apply) throw new Error('--kill requires --apply');
-    let w = ctx.data.workers[opts.name];
-    if (!w || w.state === 'killed' || !w.worktreePath || !existsSync(w.worktreePath)) throw new Error(`Worker @${opts.name} has no active share worktree.`);
-    const patchFile = join(ctx.dir, 'patches', `${w.name}.patch`);
-    if (!opts.apply) {
-      const snapshot = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: opts.allowLarge ? Infinity : 5 * 1024 * 1024 });
-      mkdirSync(dirname(patchFile), { recursive: true });
-      writeFileSync(patchFile, snapshot.patchBuffer);
-      const gate = evaluateLandingGate(w, snapshot, { expectedPatchSha256: expectedSha, allowUnverified: Boolean(opts.allowUnverified) });
-      const previewAttempt = Number(w.runAttempt || 0);
-      const previewMeta = captureSnapshotMeta(snapshot, previewAttempt);
-      withDirLock(`${ctx.file}.lock`, () => {
-        const latest = JSON.parse(readFileSync(ctx.file, 'utf8'));
-        const current = latest.workers[w.name];
-        if (current && Number(current.runAttempt || 0) === previewAttempt && current.state !== 'working' && current.state !== 'killed') {
-          current.previewSnapshot = previewMeta;
-          writeSwarm(ctx.file, latest);
-        }
-      });
-      if (!gate.ok) console.log(gate.message);
-      console.log(`Exported ${patchFile} (${snapshot.touchedPaths.length} files, ${snapshot.commitsAhead} commits ahead, sha256=${snapshot.patchSha256})`);
-      return;
-    }
-    const repoRoot = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
-    const lockPath = join(resolve(repoRoot, gitText(repoRoot, ['rev-parse', '--git-common-dir'])), 'swarm-land.lock');
-    withDirLock(lockPath, () => {
-      const latest = JSON.parse(readFileSync(ctx.file, 'utf8'));
-      w = latest.workers[opts.name];
-      ctx.data = latest;
-      const activeGate = evaluateLandingGate(w, null, { allowUnverified: true });
-      if (!activeGate.ok) throw new Error(activeGate.message);
-      const snapshot = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: opts.allowLarge ? Infinity : 5 * 1024 * 1024 });
-      const latestAfterSnap = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
-      if (!latestAfterSnap || latestAfterSnap.state === 'working' || latestAfterSnap.state === 'killed' || Number(latestAfterSnap.runAttempt || 0) !== Number(w.runAttempt || 0)) {
-        throw new Error('Worker changed during landing snapshot; refusing to apply.');
-      }
-      const gate = evaluateLandingGate(w, snapshot, { expectedPatchSha256: expectedSha, allowUnverified: opts.allowUnverified });
-      if (!gate.ok) throw new Error(gate.message);
-      const targetHead = gitText(repoRoot, ['rev-parse', 'HEAD']);
-      if (targetHead !== snapshot.baseSha && !opts.allowDrift) throw new Error(`Main HEAD drifted from ${snapshot.baseSha} to ${targetHead}; use --allow-drift to review and proceed.`);
-      const dirty = dirtyPaths(repoRoot);
-      const collisions = dirty.filter(p => snapshot.touchedPaths.some(t => pathsCollide(p, t)));
-      if (collisions.length) throw new Error(`Main workspace has conflicting changes: ${collisions.join(', ')}`);
-      if (dirty.length) console.error(`Warning: main workspace has unrelated changes: ${dirty.join(', ')}`);
-      if (snapshot.isEmpty) {
-        if (snapshot.commitsAhead) throw new Error(`Snapshot is empty but ${snapshot.commitsAhead} empty or offsetting commits exist; refusing to lose history.`);
-        console.log(`No changes in @${w.name} worktree.`);
-        if (opts.killAfterLand) {
-          const cleanup = cleanupWorktreeAfterLand(ctx, w, repoRoot);
-          if (cleanup.ok) console.log(`Removed ${w.worktreePath}`);
-          else console.log(`KILL_FAILED: ${w.worktreePath} (${cleanup.error})`);
-        }
-        return;
-      }
-      mkdirSync(dirname(patchFile), { recursive: true });
-      const applyPatchFile = `${patchFile}.${process.pid}.${Date.now()}.tmp`;
-      writeFileSync(applyPatchFile, snapshot.patchBuffer);
-      try {
-        git(repoRoot, ['apply', '--check', '--whitespace=nowarn', applyPatchFile], { stdio: 'inherit' });
-        w.landReceipt = { baseSha: snapshot.baseSha, sourceHead: snapshot.sourceHead, patchSha256: snapshot.patchSha256, targetHead, attempt: Number(w.runAttempt || 0), receiptStatus: w.receipt?.status || 'MISSING', unverifiedOverride: gate.unverifiedOverride, state: 'prepared', at: Date.now() };
-        saveSwarmWorker(ctx.file, w.name, { landReceipt: w.landReceipt });
-        git(repoRoot, ['apply', '--whitespace=nowarn', applyPatchFile], { stdio: 'inherit' });
-      } finally {
-        try { rmSync(applyPatchFile, { force: true }); } catch (err) {
-          console.error(`Warning: failed to remove temporary patch ${applyPatchFile}: ${err.message || err}`);
-        }
-      }
-      w.landReceipt = { ...w.landReceipt, state: 'applied', appliedAt: Date.now() };
-      saveSwarmWorker(ctx.file, w.name, { landReceipt: w.landReceipt });
-      postToBoard(ctx.boardFile, 'coordinator', `Landed @${w.name} patch into main workspace (${snapshot.patchSha256}).`);
-      console.log(`Applied ${patchFile} cleanly into ${repoRoot}`);
-      if (opts.killAfterLand) {
-        const cleanup = cleanupWorktreeAfterLand(ctx, w, repoRoot);
-        if (cleanup.ok) console.log(`Removed ${w.worktreePath}`);
-        else console.log(`LANDED; KILL_FAILED: ${w.worktreePath} (${cleanup.error})`);
-      }
-    });
-    return;
-  }
+  if (action === 'wake') { await handleSwarmWake(ctx, opts); return; }
+  if (action === 'land') { handleSwarmLand(ctx, opts); return; }
 
   if (action === 'kill') {
     const res = killSwarmWorkers(ctx, { all: opts.all, name: opts.name, force: opts.force });
@@ -1003,69 +1062,7 @@ async function handleSwarm(argv) {
     return;
   }
 
-  if (action === 'prune') {
-    const hours = opts.maxAgeHours === undefined ? 24 : opts.maxAgeHours;
-    if (!Number.isFinite(hours) || hours < 0) throw new Error('--max-age-hours must be a non-negative number.');
-    const swarmIds = opts.swarmId ? [opts.swarmId] : (existsSync(SWARMS_DIR) ? readdirSync(SWARMS_DIR, { withFileTypes: true }) : []).filter(x => x.isDirectory()).map(x => x.name);
-    const affected = new Set();
-    let refused = false;
-    for (const id of swarmIds) {
-      let item;
-      try { item = loadCurrentSwarm(id); } catch { continue; }
-      const treeDir = join(item.dir, 'worktrees');
-      if (!existsSync(treeDir)) continue;
-      for (const entry of readdirSync(treeDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const path = join(treeDir, entry.name);
-        const w = Object.values(item.data.workers || {}).find(x => x.worktreePath && resolve(x.worktreePath) === resolve(path));
-        const age = Date.now() - (w?.worktreeCreatedAt || lstatSync(path).mtimeMs);
-        if (w && w.state !== 'killed' && (!opts.stale || age < hours * 3600000)) continue;
-        if (isPidAlive(w?.pid)) { console.log(`Skipped ${path}: worker PID is alive.`); continue; }
-        if (!w) {
-          console.error(`Skipped ${path}: no worker record; refusing to prune orphan worktree.`);
-          refused = true; continue;
-        }
-        if (!w.baseSha) {
-          console.error(`Skipped ${path}: worker record is missing baseSha; refusing to prune.`);
-          refused = true; continue;
-        }
-        let base;
-        try { base = gitText(item.data.cwd, ['rev-parse', '--verify', '--quiet', `${w.baseSha}^{commit}`]); }
-        catch {
-          console.error(`Skipped ${path}: invalid baseSha "${w.baseSha}"; refusing to prune.`);
-          refused = true; continue;
-        }
-        let sourceHead;
-        try { sourceHead = gitText(path, ['rev-parse', 'HEAD']); }
-        catch (e) {
-          console.error(`Skipped ${path}: cannot read worktree HEAD (${e.message}); refusing to prune.`);
-          refused = true; continue;
-        }
-        if (sourceHead !== base) {
-          console.error(`Skipped ${path}: worktree HEAD ${sourceHead} does not match recorded baseSha ${base}; refusing to prune.`);
-          refused = true; continue;
-        }
-        try {
-          const snap = buildWorktreeSnapshot(path, base, { maxUntrackedBytes: Infinity });
-          if (!snap.isEmpty || snap.commitsAhead || snap.untrackedFiles.length || dirtyPaths(path).length) {
-            console.log(`Skipped ${path}: dirty, unlanded or ahead.`); continue;
-          }
-          console.log(`${opts.dryRun ? 'Would prune' : 'Pruning'} ${path}`);
-          if (!opts.dryRun) {
-            git(item.data.cwd, ['worktree', 'remove', path], { stdio: ['ignore', 'ignore', 'pipe'] });
-            affected.add(item.data.cwd);
-            if (w.state !== 'killed') { w.state = 'killed'; w.pid = null; w.finishedAt = Date.now(); saveSwarmWorker(item.file, w.name, w); }
-          }
-        } catch (e) { console.error(`Skipped ${path}: ${e.message}`); }
-      }
-    }
-    for (const cwd of affected) {
-      try { git(cwd, ['worktree', 'prune'], { stdio: ['ignore', 'ignore', 'pipe'] }); }
-      catch (e) { console.error(`Worktree prune failed for ${cwd}: ${e.message}`); }
-    }
-    if (refused) process.exitCode = 1;
-    return;
-  }
+  if (action === 'prune') { handleSwarmPrune(opts); return; }
 
   console.error(SWARM_USAGE);
   process.exit(2);
