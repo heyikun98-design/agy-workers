@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { estimateCostCny, isPeakBeijing, resolveAuthConfig, fetchApiBalance, getStatus, updatePrefs as updateDshPrefs } from '../plugins/dsh-worker/sidecars/dsh/main.mjs';
-import { readPrefs as readDshPrefs, readTierCatalog, resolveWorkerSelection as resolveDshSelection } from '../plugins/dsh-worker/lib/prefs.mjs';
+import { readPrefs as readDshPrefs, writePrefs as writeDshPrefs, readTierCatalog, resolveWorkerSelection as resolveDshSelection } from '../plugins/dsh-worker/lib/prefs.mjs';
 
 const require = createRequire(import.meta.url);
 const { Logs } = require('../plugins/codex-worker/lib/logs.cjs');
@@ -505,6 +505,15 @@ async function testCodexProQuotaAndPrefs() {
     const sidecar = await getStatus({}, { codexHome });
     assert.equal(sidecar.planType, 'prolite');
     assert.deepEqual(sidecar.quota.map(({ bucket }) => bucket), ['Week']);
+    assert.equal(typeof sidecar.quota[0].resetDelay, 'string');
+    assert.notEqual(sidecar.quota[0].resetDelay, '待更新');
+    assert.match(sidecar.quota[0].label, /^剩余 65% \(.+后重置\)$/);
+    const staleHome = join(tmp, 'stale-quota-home');
+    writeSession(staleHome, 'stale-pro', [quotaEvent(makeLimits('prolite', { ...week, resets_at: Math.floor((now - 60_000) / 1000) }, null), now - 500)], now - 500);
+    assert.deepEqual((await getStatus({}, { codexHome: staleHome })).quota, [
+      { bucket: 'Week', title: '一周剩余', remaining: 100, label: '待更新', resetDelay: '待更新' }
+    ]);
+    console.log('  [PASS] quota keeps string resetDelay and marks stale windows');
     assert.deepEqual(sidecar.profiles.map(({ id, model, available }) => ({ id, model, available })), [
       { id: 'default', model: 'default-model-real', available: true },
       { id: 'luna', model: 'luna-model-real', available: true },
@@ -935,6 +944,31 @@ async function testDshPrefsAndOverride() {
       assert.deepEqual(JSON.parse(readFileSync(prefsFile, 'utf8')), updated.prefs);
     }
 
+    // Model overrides use the same identifier validation as Codex on read and write.
+    const diskPrefs = { tier: 'flash', effort: 'low', updatedAt: '2026-12-07T00:00:00.000Z' };
+    for (const model of ['x y', '-legacy', 'bad\nmodel']) {
+      writeFileSync(prefsFile, JSON.stringify({ ...diskPrefs, model }));
+      assert.deepEqual(readDshPrefs(home), diskPrefs);
+    }
+    const diskBefore = readFileSync(prefsFile, 'utf8');
+    for (const model of [' ', ' leading', 'trailing ', 'x y', 'x\ny', 'x\ty', '-model', 'bad\u0000model', null, 42]) {
+      assert.throws(() => writeDshPrefs(home, { model }), /Invalid model/);
+      assert.equal(readFileSync(prefsFile, 'utf8'), diskBefore);
+      assert.deepEqual(readDshPrefs(home), diskPrefs);
+    }
+    const stripped = writeDshPrefs(home, { effort: 'max' });
+    assert.equal(Object.hasOwn(stripped, 'model'), false);
+    assert.equal(Object.hasOwn(JSON.parse(readFileSync(prefsFile, 'utf8')), 'model'), false);
+    assert.equal(writeDshPrefs(home, { model: 'future/model-v8' }).model, 'future/model-v8');
+    assert.equal(readDshPrefs(home).model, 'future/model-v8');
+    assert.equal(resolveDshSelection(home, { model: 'caller' }).model, 'future/model-v8');
+    const cleared = writeDshPrefs(home, { model: '' });
+    assert.equal(Object.hasOwn(cleared, 'model'), false);
+    assert.deepEqual(readDshPrefs(home), { tier: cleared.tier, effort: cleared.effort, updatedAt: cleared.updatedAt });
+    assert.equal(resolveDshSelection(home, { model: 'caller' }).model, 'caller');
+    const restored = writeDshPrefs(home, { tier: 'pro', effort: 'max' });
+    assert.deepEqual(readDshPrefs(home), restored);
+
     const repo = initTempGitRepo(tmp).repo;
     const fakeBin = join(tmp, 'fake-dsh');
     const argsLog = join(tmp, 'args.jsonl');
@@ -1251,7 +1285,7 @@ async function testSwarmSidecarContract() {
         assert.equal(agent.activityText, report || task);
       }
 
-      const html = readFileSync(join('plugins', `${engine}-worker`, 'sidecars', engine, 'index.html'), 'utf8');
+      const html = readFileSync(fileURLToPath(new URL(`../plugins/${engine}-worker/sidecars/${engine}/index.html`, import.meta.url)), 'utf8');
       assert.match(html, /prefers-reduced-motion\s*:\s*reduce/);
       assert.match(html, /id="flow"/);
       assert.match(html, /id="modelToggle"[^>]*aria-expanded="true"/);

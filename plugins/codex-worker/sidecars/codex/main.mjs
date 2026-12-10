@@ -34,21 +34,21 @@ function formatLocalTime(fullTime) {
 }
 
 function resetDelay(resetMs, now) {
-  if (resetMs === undefined) return '';
-  if (resetMs <= now) return '待更新';
+  if (resetMs === undefined) return { label: '', stale: false };
+  if (resetMs <= now) return { label: '待更新', stale: true };
   const minutes = Math.ceil((resetMs - now) / 60_000);
   const rest = minutes % 60;
-  if (minutes >= 1440) return `${Math.floor(minutes / 1440)}d`;
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.floor(minutes / 60)}h${rest ? `${rest}m` : ''}`;
+  if (minutes >= 1440) return { label: `${Math.floor(minutes / 1440)}d`, stale: false };
+  if (minutes < 60) return { label: `${minutes}m`, stale: false };
+  return { label: `${Math.floor(minutes / 60)}h${rest ? `${rest}m` : ''}`, stale: false };
 }
 
 function formatRemainingQuota(q, now) {
   if (!q || typeof q.used !== 'number') return { remaining: null, label: '—' };
   const remaining = Math.max(0, Math.min(100, 100 - q.used));
   const delay = resetDelay(q.reset, now);
-  if (delay === '待更新') return { remaining: 100, label: '待更新', resetDelay: delay };
-  return { remaining, label: delay ? `剩余 ${remaining}% (${delay}后重置)` : `剩余 ${remaining}%`, resetDelay: delay };
+  if (delay.stale) return { remaining: 100, label: delay.label, resetDelay: delay.label };
+  return { remaining, label: delay.label ? `剩余 ${remaining}% (${delay.label}后重置)` : `剩余 ${remaining}%`, resetDelay: delay.label };
 }
 
 function summarizeBoardBody(body, isCoordinator) {

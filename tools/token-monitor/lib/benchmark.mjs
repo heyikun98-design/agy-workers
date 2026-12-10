@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { buildTaskRecord } from './schema.mjs';
 import { captureAgyQuotaSnapshot, computeAgyQuotaDelta, collectAgyTranscript, detectAgyQuotaContamination } from './agy-collector.mjs';
 import { captureCodexRateLimits, collectCodexSessions } from './codex-collector.mjs';
@@ -60,8 +61,13 @@ export async function finishBenchmarkRun(opts = {}) {
   return record;
 }
 
-export async function planBenchmarkSuite({ suitePath = 'benchmarks/agy-workers-suite.json', group, repeats, scenario } = {}) {
-  const suite = JSON.parse(await fs.readFile(suitePath, 'utf8'));
+const builtinSuitePath = fileURLToPath(new URL('../../../benchmarks/agy-workers-suite.json', import.meta.url));
+
+export async function planBenchmarkSuite({ suitePath, group, repeats, scenario } = {}) {
+  // Built-in suite paths are module-relative so a foreign cwd still works.
+  // Explicit suitePath values keep caller-cwd semantics (absolute unchanged, relative against process.cwd()).
+  const resolvedSuitePath = suitePath === undefined ? builtinSuitePath : path.resolve(process.cwd(), suitePath);
+  const suite = JSON.parse(await fs.readFile(resolvedSuitePath, 'utf8'));
   if (!Array.isArray(suite.groups) || !Array.isArray(suite.scenarios) || !['A','B','C'].every(id => suite.groups.some(g => g.id === id))) throw new Error('Invalid benchmark suite');
   if (group && !suite.groups.some(g => g.id === group)) throw new Error(`Unknown group: ${group}`);
   if (scenario && !suite.scenarios.some(s => s.id === scenario)) throw new Error(`Unknown scenario: ${scenario}`);

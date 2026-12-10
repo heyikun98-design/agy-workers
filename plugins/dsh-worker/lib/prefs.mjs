@@ -4,13 +4,14 @@ import { join } from 'node:path';
 
 export const VALID_PREF_TIERS = ['auto', 'flash', 'pro'];
 export const VALID_PREF_EFFORTS = ['', 'low', 'high', 'max'];
+const isValidModelIdentifier = model => typeof model === 'string' && model.length > 0 && model === model.trim() && !/[\s\x00-\x1f\x7f]/.test(model) && !model.startsWith('-');
 export const prefsPath = dshHome => join(dshHome, 'worker-prefs.json');
 
 export function readPrefs(dshHome) {
   try {
     const data = JSON.parse(readFileSync(prefsPath(dshHome), 'utf8'));
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid preferences');
-    const model = typeof data.model === 'string' ? data.model.trim() : '';
+    const model = isValidModelIdentifier(data.model) ? data.model : '';
     return {
       tier: VALID_PREF_TIERS.includes(data.tier) ? data.tier : 'auto',
       ...(model ? { model } : {}),
@@ -27,10 +28,10 @@ export function writePrefs(dshHome, patch) {
   }
   if (Object.hasOwn(patch, 'tier') && !VALID_PREF_TIERS.includes(patch.tier)) throw new Error('Invalid tier');
   if (Object.hasOwn(patch, 'effort') && !VALID_PREF_EFFORTS.includes(patch.effort)) throw new Error('Invalid effort');
-  if (Object.hasOwn(patch, 'model') && typeof patch.model !== 'string') throw new Error('Invalid model');
+  if (Object.hasOwn(patch, 'model') && patch.model !== '' && !isValidModelIdentifier(patch.model)) throw new Error('Invalid model');
   const prev = readPrefs(dshHome);
   const nextModel = Object.hasOwn(patch, 'model')
-    ? patch.model.trim()
+    ? patch.model
     : (Object.hasOwn(patch, 'tier') && patch.tier !== 'auto' ? '' : (prev.model || ''));
   const nextTier = Object.hasOwn(patch, 'tier')
     ? patch.tier

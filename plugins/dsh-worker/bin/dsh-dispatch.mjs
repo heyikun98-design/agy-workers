@@ -1093,28 +1093,52 @@ async function handleSwarm(argv) {
     const repos = new Set();
     const maxAge = opts.maxAgeHours === undefined ? 24 : opts.maxAgeHours;
     if (!Number.isFinite(maxAge) || maxAge < 0) throw new Error('Invalid --max-age-hours.');
+    let refused = false;
     for (const id of ids) {
       const dir = getSwarmDir(id), file = join(dir, 'swarm.json'), worktrees = join(dir, 'worktrees');
       if (!existsSync(file) || !existsSync(worktrees)) continue;
       const data = JSON.parse(readFileSync(file, 'utf8'));
       for (const entry of readdirSync(worktrees, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
-        const path = join(worktrees, entry.name), w = Object.values(data.workers || {}).find(x => x.worktreePath === path);
+        const path = join(worktrees, entry.name);
+        const w = Object.values(data.workers || {}).find(x => x.worktreePath && resolve(x.worktreePath) === resolve(path));
         const age = Date.now() - (w?.worktreeCreatedAt || lstatSync(path).mtimeMs);
         if (w && w.state !== 'killed' && !(opts.stale && age >= maxAge * 3600000 && !pidAlive(w.pid))) continue;
+        if (!w) {
+          console.error(`Skipping ${path}: no worker record; refusing to prune orphan worktree.`);
+          refused = true; continue;
+        }
+        if (pidAlive(w.pid)) { console.error(`Skipping ${path}: worker PID is alive`); continue; }
+        if (!w.baseSha) {
+          console.error(`Skipping ${path}: worker record is missing baseSha; refusing to prune.`);
+          refused = true; continue;
+        }
+        let base;
+        try { base = gitText(data.cwd, ['rev-parse', '--verify', '--quiet', `${w.baseSha}^{commit}`]); }
+        catch {
+          console.error(`Skipping ${path}: invalid baseSha "${w.baseSha}"; refusing to prune.`);
+          refused = true; continue;
+        }
+        let sourceHead;
+        try { sourceHead = gitText(path, ['rev-parse', 'HEAD']); }
+        catch (e) {
+          console.error(`Skipping ${path}: cannot read worktree HEAD (${e.message}); refusing to prune.`);
+          refused = true; continue;
+        }
+        if (sourceHead !== base) {
+          console.error(`Skipping ${path}: worktree HEAD ${sourceHead} does not match recorded baseSha ${base}; refusing to prune.`);
+          refused = true; continue;
+        }
         try {
-          // Without recorded base metadata, only an unchanged detached HEAD is safe.
-          const base = w?.baseSha || gitText(data.cwd, ['rev-parse', 'HEAD']);
           const snap = buildWorktreeSnapshot(path, base, { maxUntrackedBytes: Infinity });
           if (!snap.isEmpty || snap.commitsAhead || snap.untrackedFiles.length || statusPaths(path).length) throw new Error('dirty or ahead/unlanded changes');
-          if (!w?.baseSha && gitText(path, ['rev-parse', 'HEAD']) !== base) throw new Error('missing baseSha and worktree HEAD differs from main');
-          if (pidAlive(w?.pid)) throw new Error('worker PID is alive');
           console.log(`${opts.dryRun ? 'Would prune' : 'Pruning'} ${path}`);
           if (!opts.dryRun) { git(data.cwd, ['worktree', 'remove', path]); repos.add(data.cwd); }
         } catch (e) { console.error(`Skipping ${path}: ${e.message}`); }
       }
     }
     for (const repo of repos) { try { git(repo, ['worktree', 'prune']); } catch (e) { console.error(`worktree prune failed for ${repo}: ${e.message}`); } }
+    if (refused) process.exitCode = 1;
     return;
   }
 

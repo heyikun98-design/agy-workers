@@ -1033,6 +1033,7 @@ async function handleSwarm(argv) {
     if (!Number.isFinite(hours) || hours < 0) throw new Error('--max-age-hours must be a non-negative number.');
     const swarmIds = opts.swarmId ? [opts.swarmId] : (existsSync(SWARMS_DIR) ? readdirSync(SWARMS_DIR, { withFileTypes: true }) : []).filter(x => x.isDirectory()).map(x => x.name);
     const affected = new Set();
+    let refused = false;
     for (const id of swarmIds) {
       let item;
       try { item = loadCurrentSwarm(id); } catch { continue; }
@@ -1042,11 +1043,34 @@ async function handleSwarm(argv) {
         if (!entry.isDirectory()) continue;
         const path = join(treeDir, entry.name);
         const w = Object.values(item.data.workers || {}).find(x => x.worktreePath && resolve(x.worktreePath) === resolve(path));
-        const age = Date.now() - (w?.worktreeCreatedAt || statSync(path).mtimeMs);
+        const age = Date.now() - (w?.worktreeCreatedAt || lstatSync(path).mtimeMs);
         if (w && w.state !== 'killed' && (!opts.stale || age < hours * 3600000)) continue;
         if (isPidAlive(w?.pid)) { console.log(`Skipped ${path}: worker PID is alive.`); continue; }
+        if (!w) {
+          console.error(`Skipped ${path}: no worker record; refusing to prune orphan worktree.`);
+          refused = true; continue;
+        }
+        if (!w.baseSha) {
+          console.error(`Skipped ${path}: worker record is missing baseSha; refusing to prune.`);
+          refused = true; continue;
+        }
+        let base;
+        try { base = gitText(item.data.cwd, ['rev-parse', '--verify', '--quiet', `${w.baseSha}^{commit}`]); }
+        catch {
+          console.error(`Skipped ${path}: invalid baseSha "${w.baseSha}"; refusing to prune.`);
+          refused = true; continue;
+        }
+        let sourceHead;
+        try { sourceHead = gitText(path, ['rev-parse', 'HEAD']); }
+        catch (e) {
+          console.error(`Skipped ${path}: cannot read worktree HEAD (${e.message}); refusing to prune.`);
+          refused = true; continue;
+        }
+        if (sourceHead !== base) {
+          console.error(`Skipped ${path}: worktree HEAD ${sourceHead} does not match recorded baseSha ${base}; refusing to prune.`);
+          refused = true; continue;
+        }
         try {
-          const base = w?.baseSha || gitText(item.data.cwd, ['rev-parse', 'HEAD']);
           const snap = buildWorktreeSnapshot(path, base, { maxUntrackedBytes: Infinity });
           if (!snap.isEmpty || snap.commitsAhead || snap.untrackedFiles.length || dirtyPaths(path).length) {
             console.log(`Skipped ${path}: dirty, unlanded or ahead.`); continue;
@@ -1055,7 +1079,7 @@ async function handleSwarm(argv) {
           if (!opts.dryRun) {
             git(item.data.cwd, ['worktree', 'remove', path], { stdio: ['ignore', 'ignore', 'pipe'] });
             affected.add(item.data.cwd);
-            if (w && w.state !== 'killed') { w.state = 'killed'; w.pid = null; w.finishedAt = Date.now(); saveSwarmWorker(item.file, w.name, w); }
+            if (w.state !== 'killed') { w.state = 'killed'; w.pid = null; w.finishedAt = Date.now(); saveSwarmWorker(item.file, w.name, w); }
           }
         } catch (e) { console.error(`Skipped ${path}: ${e.message}`); }
       }
@@ -1064,6 +1088,7 @@ async function handleSwarm(argv) {
       try { git(cwd, ['worktree', 'prune'], { stdio: ['ignore', 'ignore', 'pipe'] }); }
       catch (e) { console.error(`Worktree prune failed for ${cwd}: ${e.message}`); }
     }
+    if (refused) process.exitCode = 1;
     return;
   }
 

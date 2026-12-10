@@ -4,6 +4,7 @@ import * as zlib from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { normalizeTokens, sumTokenBuckets, buildTaskRecord } from '../tools/token-monitor/lib/schema.mjs';
 import { collectAgyTranscript, computeAgyQuotaDelta, parseAgyStreamJson, detectAgyQuotaContamination } from '../tools/token-monitor/lib/agy-collector.mjs';
 import { collectCodexSessions } from '../tools/token-monitor/lib/codex-collector.mjs';
@@ -11,6 +12,12 @@ import { collectDshSessions } from '../tools/token-monitor/lib/dsh-collector.mjs
 import { collectDispatcherEvents, classifyDispatches } from '../tools/token-monitor/lib/dispatcher-collector.mjs';
 import { startBenchmarkRun, finishBenchmarkRun, planBenchmarkSuite } from '../tools/token-monitor/lib/benchmark.mjs';
 import { loadRecords, aggregateRecords, renderMarkdownReport, renderJsonReport } from '../tools/token-monitor/lib/report.mjs';
+const cliPath = fileURLToPath(new URL('../tools/token-monitor/bin/token-monitor.mjs', import.meta.url));
+const pilotSuitePath = fileURLToPath(new URL('../benchmarks/pilot-bugfix-suite.json', import.meta.url));
+const benchmarkModuleUrl = new URL('../tools/token-monitor/lib/benchmark.mjs', import.meta.url).href;
+const planInChild = (cwd, arg = '{}') => spawnSync(process.execPath, ['--input-type=module', '-e',
+  `import { planBenchmarkSuite } from ${JSON.stringify(benchmarkModuleUrl)}; process.stdout.write(JSON.stringify(await planBenchmarkSuite(${arg})));`
+], { cwd, encoding: 'utf8' });
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'token-monitor-test-'));
 const write = async (file, value) => { await fs.mkdir(path.dirname(file), { recursive:true }); await fs.writeFile(file, value); };
 const jsonl = rows => rows.map(x => JSON.stringify(x)).join('\n')+'\n';
@@ -54,8 +61,24 @@ try {
   const record=await finishBenchmarkRun({store,runId:'test',agyRoot,codexRoot,dshRoot,execAgyUsage}); assert.equal(record.schemaVersion,1);
   const records=await loadRecords(store); assert.equal(records.length,1); const summary=aggregateRecords(records); assert.equal(summary.groups.C.runs,1);
   assert.match(renderMarkdownReport(summary),/unavailable/); assert.equal(JSON.parse(renderJsonReport(summary)).recordCount,1);
-  assert.equal((await planBenchmarkSuite({suitePath:'benchmarks/pilot-bugfix-suite.json'})).runs.length,3);
-  const cli = (...args) => spawnSync(process.execPath,['tools/token-monitor/bin/token-monitor.mjs',...args],{encoding:'utf8'});
+  // Built-in suite paths resolve against this module, so they work from a foreign cwd.
+  const builtinPlan = await planBenchmarkSuite({});
+  assert.equal(builtinPlan.suite,'agy-workers benchmark'); assert.equal(builtinPlan.runs.length,36);
+  // Absolute suitePath is cwd-independent.
+  assert.equal((await planBenchmarkSuite({suitePath:pilotSuitePath})).runs.length,3);
+  const foreignCwd = path.join(tmp,'foreign-cwd'); await fs.mkdir(foreignCwd,{recursive:true});
+  const foreignDefault = planInChild(foreignCwd);
+  assert.equal(foreignDefault.status,0,foreignDefault.stderr); assert.equal(JSON.parse(foreignDefault.stdout).runs.length,36);
+  // Explicit relative suitePath still resolves against the caller cwd.
+  const callerCwd = path.join(tmp,'caller-cwd');
+  await write(path.join(callerCwd,'benchmarks','pilot-bugfix-suite.json'),await fs.readFile(pilotSuitePath,'utf8'));
+  const relativePlan = planInChild(callerCwd,JSON.stringify({suitePath:'benchmarks/pilot-bugfix-suite.json'}));
+  assert.equal(relativePlan.status,0,relativePlan.stderr); assert.equal(JSON.parse(relativePlan.stdout).runs.length,3);
+  const missingRelative = planInChild(foreignCwd,JSON.stringify({suitePath:'benchmarks/pilot-bugfix-suite.json'}));
+  assert.notEqual(missingRelative.status,0);
+  const cli = (...args) => spawnSync(process.execPath,[cliPath,...args],{encoding:'utf8'});
+  const foreignCli = spawnSync(process.execPath,[cliPath,'bench','run'],{cwd:foreignCwd,encoding:'utf8'});
+  assert.equal(foreignCli.status,0,foreignCli.stderr); assert.equal(JSON.parse(foreignCli.stdout).runs.length,36);
   assert.notEqual(cli('collect','--unknown','x').status,0);
   assert.notEqual(cli('collect').status,0);
   const cliResult=cli('collect','--conversation','conv','--agy-root',agyRoot,'--codex-root',codexRoot,'--dsh-root',dshRoot);
