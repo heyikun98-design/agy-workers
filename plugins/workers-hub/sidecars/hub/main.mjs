@@ -2,8 +2,10 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { getUpdateStatus, dismissUpdateVersion } from '../../lib/update-check.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = resolve(HERE, '../..');
 const BACKENDS = ['codex', 'dsh'];
 const BOARD_TIME_UTC = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})$/;
 
@@ -31,7 +33,7 @@ async function readBackendStatus(name, query, options) {
   try {
     const status = loadBackend(name, options).then(async backend => {
       if (backend.available === false) return backend;
-      const result = await backend.getStatus(query, options[name]);
+      const result = await backend.getStatus(query, { ...(options[name] || {}), updateCheck: { enabled: false } });
       return { ...result, available: true };
     });
     return await Promise.race([status, deadline]);
@@ -74,7 +76,11 @@ function mergeBoardPosts(codexPosts, dshPosts) {
 }
 
 export async function getStatus(query = {}, options = {}) {
-  const results = await Promise.allSettled(BACKENDS.map(name => readBackendStatus(name, query, options)));
+  const updateCheck = options.updateCheck ?? (Object.keys(options).length === 0 ? {} : { enabled: false });
+  const [results, update] = await Promise.all([
+    Promise.allSettled(BACKENDS.map(name => readBackendStatus(name, query, options))),
+    getUpdateStatus(PLUGIN_ROOT, updateCheck).catch(() => null)
+  ]);
   const [codex, dsh] = results.map(result => result.status === 'fulfilled'
     ? result.value
     : { available: false, error: errorMessage(result.reason) });
@@ -84,8 +90,18 @@ export async function getStatus(query = {}, options = {}) {
     coordinator: codex.coordinator || dsh.coordinator || null,
     backends: { codex: publicBackendStatus('codex', codex), dsh: publicBackendStatus('dsh', dsh) },
     board: mergeBoardPosts(codex.boardPosts, dsh.boardPosts).slice(0, 20),
-    allBoardPosts: mergeBoardPosts(codex.allBoardPosts ?? codex.boardPosts, dsh.allBoardPosts ?? dsh.boardPosts)
+    allBoardPosts: mergeBoardPosts(codex.allBoardPosts ?? codex.boardPosts, dsh.allBoardPosts ?? dsh.boardPosts),
+    ...(update ? { update } : {})
   };
+}
+
+export function dismissUpdate(body = {}, options = {}) {
+  try {
+    const { dismissedVersion } = dismissUpdateVersion(body?.version, options.updateCheck);
+    return { ok: true, dismissedVersion };
+  } catch (error) {
+    return { error: errorMessage(error) };
+  }
 }
 
 export async function updatePrefs(body = {}, options = {}) {
@@ -115,5 +131,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
   }, 'GET');
   app.api('/api/prefs', async (body = {}) => updatePrefs(body), 'POST');
+  app.api('/api/update/dismiss', async (body = {}) => dismissUpdate(body), 'POST');
   app.run();
 }

@@ -4,8 +4,10 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
+import { getUpdateStatus, dismissUpdateVersion } from '../../lib/update-check.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = resolve(HERE, '../..');
 const require = createRequire(import.meta.url);
 const { Logs } = require('../../lib/logs.cjs');
 
@@ -208,6 +210,8 @@ function coordinatorInfo(id) {
   return { id, name: parts.map(p => /^\d+$/.test(p) ? p : cap(p)).join(' ').replace(/(\d) (?=\d)/g, '$1.'), effort: effort ? cap(effort) : '' };
 }
 async function getStatus(query = {}, options = {}) {
+  const updateCheck = options.updateCheck ?? (Object.keys(options).length === 0 ? {} : { enabled: false });
+  const update = await getUpdateStatus(PLUGIN_ROOT, updateCheck).catch(() => null);
   const home=options.codexHome || CODEX_HOME, swarmsDir=join(home,'swarms');
   const conversationId=String(query.conversationId || '');
   const workspaces=parseWorkspaces(query.workspaces);
@@ -253,14 +257,20 @@ async function getStatus(query = {}, options = {}) {
   });
   const delegationFlow = displayedAgents.filter(a => workerIds.has(a.id)).map(a => ({ id:a.id, name:a.id, from:a.dispatchedBy, status:a.status, task:a.currentTask })).sort((a,b) => Number(b.status === 'running') - Number(a.status === 'running'));
   const runningCount=displayedAgents.filter(a=>a.status==='running').length;
-  return { quota:[['5h','5 小时剩余'],['Week','一周剩余']].filter(([bucket]) => quota[bucket] != null).map(([bucket,title]) => ({bucket,title,...formatRemainingQuota(quota[bucket],now)})), planType:scanResult.planType || '', prefs:prefsApi.readPrefs(home), profiles:prefsApi.readProfileCatalog(home), models:prefsApi.readModelCatalog(home), swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal}:null, coordinator:coordinatorInfo(evidence.coordinatorModel), displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, delegationFlow, boardPosts:info?.boardPosts || [], allBoardPosts:info?.allBoardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString() };
+  return { quota:[['5h','5 小时剩余'],['Week','一周剩余']].filter(([bucket]) => quota[bucket] != null).map(([bucket,title]) => ({bucket,title,...formatRemainingQuota(quota[bucket],now)})), planType:scanResult.planType || '', prefs:prefsApi.readPrefs(home), profiles:prefsApi.readProfileCatalog(home), models:prefsApi.readModelCatalog(home), swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal}:null, coordinator:coordinatorInfo(evidence.coordinatorModel), displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, delegationFlow, boardPosts:info?.boardPosts || [], allBoardPosts:info?.allBoardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString(), ...(update ? { update } : {}) };
+}
+function dismissUpdate(body = {}, options = {}) {
+  try {
+    const { dismissedVersion } = dismissUpdateVersion(body?.version, options.updateCheck);
+    return { ok: true, dismissedVersion };
+  } catch (err) { return { error: String(err.message || err) }; }
 }
 function updatePrefs(body = {}, options = {}) {
   const home = options.codexHome || CODEX_HOME;
   try { return { ok: true, prefs: prefsApi.writePrefs(home, body), profiles: prefsApi.readProfileCatalog(home), models: prefsApi.readModelCatalog(home) }; }
   catch (err) { return { error: String(err.message || err) }; }
 }
-export { getStatus, updatePrefs, transcriptEvidence, parseWorkspaces, isPidAlive };
+export { getStatus, updatePrefs, dismissUpdate, transcriptEvidence, parseWorkspaces, isPidAlive };
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const { Response, SidecarApp } = await import('sidecar_sdk');
   const app=new SidecarApp();
@@ -268,5 +278,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   app.page('/logo.svg',()=>new Response(readFileSync(join(HERE,'../../assets/logo.svg'),'utf8'),{contentType:'image/svg+xml'}));
   app.api('/api/status',async query=>{ try { return await getStatus(query); } catch (err) { return {error:String(err.message || err),quota:[],displayedAgents:[],boardPosts:[]}; } },'GET');
   app.api('/api/prefs', body => updatePrefs(body), 'POST');
+  app.api('/api/update/dismiss', body => dismissUpdate(body), 'POST');
   app.run();
 }

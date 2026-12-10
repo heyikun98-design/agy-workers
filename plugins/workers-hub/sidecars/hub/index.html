@@ -12,6 +12,12 @@
   main { padding: 12px 14px 18px; }
   .top, .title, .row, .sec-h, .board-controls, .post-head { display: flex; align-items: center; }
   .top { justify-content: space-between; gap: 8px; margin-bottom: 13px; }
+  .update-banner { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: -3px 0 12px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); font-size: 11px; }
+  .update-banner[hidden] { display: none; }
+  .update-banner .update-current { color: var(--dim); }
+  .update-banner .update-link { color: var(--green); text-decoration: none; }
+  .update-banner .update-link:hover { text-decoration: underline; }
+  .update-banner .update-dismiss { margin-left: auto; color: var(--dim); }
   .title { gap: 7px; font-weight: 600; font-size: 13.5px; }
   .brand { width: 16px; height: 16px; flex: none; }
   .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--red); }
@@ -119,6 +125,7 @@
 <body>
 <main>
   <div class="top"><div class="title"><img src="/logo.svg" class="brand" alt=""><span id="dot" class="dot done"></span><span>Workers Hub</span><span id="agentState" class="state-badge">idle</span></div><button id="refresh" class="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.4-3"/></svg></button></div>
+  <div id="updateBanner" class="update-banner" hidden></div>
   <div class="sec" style="margin-top:0">
     <div class="sec-h"><span>QUOTA</span><span id="planType" class="state-badge" hidden></span></div>
     <div id="quota"><div class="empty">Loading…</div></div>
@@ -633,8 +640,31 @@ $('filterReports').onclick = () => { boardFilter = 'reports'; renderBoard(); };
 $('agentFilter').onclick = () => selectAgent(null);
 
 let scope = '';
+let dismissedUpdateVersion = '';
+const safeUpdateUrl = (value) => typeof value === 'string' && value.startsWith('https://') && !/[\s"'<>]/.test(value) ? value : '';
+function renderUpdateBanner(update) {
+  const banner = $('updateBanner');
+  const version = update?.available ? String(update.latestVersion ?? '') : '';
+  if (!version || version === dismissedUpdateVersion) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    markupByElement.delete(banner);
+    return;
+  }
+  const link = safeUpdateUrl(update.releaseUrl);
+  const copyAttr = ` data-copy="${esc(update.updateCommand)}"`;
+  const content = `<span>发现新版本 v${esc(version)} <span class="update-current">当前 v${esc(update.currentVersion)}</span></span>`
+    + (link ? ` <a class="update-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">查看更新</a>` : '')
+    + `<button class="copy"${copyAttr} title="Copy command">复制命令</button>`
+    + `<button class="update-dismiss" data-dismiss-update="${esc(version)}">忽略</button>`;
+  banner.hidden = false;
+  if (markupByElement.get(banner) === content) return;
+  banner.innerHTML = content;
+  markupByElement.set(banner, content);
+}
 function render(data, updateAuth = true) {
   statuses = data.backends || {};
+  renderUpdateBanner(data.update);
   renderQuota(statuses.codex);
   renderDshStats(statuses.dsh);
   if (updateAuth) renderAuth(statuses.dsh);
@@ -720,6 +750,30 @@ for (const button of document.querySelectorAll('.copy')) {
     } catch { button.title = 'Copy failed'; }
   });
 }
+$('updateBanner').addEventListener('click', async (event) => {
+  const copy = event.target.closest?.('[data-copy]');
+  if (copy) {
+    try {
+      await navigator.clipboard.writeText(copy.dataset.copy);
+      copy.classList.add('copied');
+      copy.title = 'Copied';
+      clearTimeout(copy.copyTimer);
+      copy.copyTimer = setTimeout(() => { copy.classList.remove('copied'); copy.title = 'Copy command'; }, 1400);
+    } catch { copy.title = 'Copy failed'; }
+    return;
+  }
+  const target = event.target.closest?.('[data-dismiss-update]');
+  if (!target) return;
+  const version = target.dataset.dismissUpdate;
+  dismissedUpdateVersion = version;
+  const banner = $('updateBanner');
+  banner.hidden = true;
+  banner.innerHTML = '';
+  markupByElement.delete(banner);
+  try {
+    await requestJson('/api/update/dismiss', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }) });
+  } catch { /* Dismissal is best-effort and must stay quiet. */ }
+});
 let wasVisible = visible();
 function visibilityChanged() {
   const current = visible();

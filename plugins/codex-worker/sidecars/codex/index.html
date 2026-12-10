@@ -94,11 +94,20 @@
   .state-badge { padding: 2px 5px; border-radius: 4px; background: var(--surface); color: var(--dim); font-size: 10px; font-weight: 400; white-space: nowrap; }
   .refresh { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 5px; } .refresh:hover { background: var(--surface); } .refresh svg { width: 14px; height: 14px; transition: transform .25s; } .refresh.spin svg { transform: rotate(90deg); }
   .post-right { display: flex; align-items: center; gap: 5px; } .chevron { width: 11px; height: 11px; color: var(--dim); opacity: .65; transition: transform .2s; } .post[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+  .update-banner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -4px 0 13px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); font-size: 11.5px; }
+  .update-banner[hidden] { display: none; }
+  .update-banner .update-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .update-banner .update-current { margin-left: 6px; color: var(--dim); }
+  .update-banner .update-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
+  .update-banner .update-link { color: var(--green); text-decoration: none; font-size: 11px; }
+  .update-banner .update-link:hover { text-decoration: underline; }
+  .update-banner .update-dismiss { color: var(--dim); font-size: 11px; }
 </style>
 </head>
 <body>
 <main>
   <div class="top"><div class="title"><img src="/logo.svg" class="brand" alt="OpenAI"><span id="dot" class="dot"></span><span>Codex Worker</span><span id="agentState" class="state-badge">idle</span></div><button id="refresh" class="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.4-3"/></svg></button></div>
+  <div id="updateBanner" class="update-banner" hidden></div>
   <div class="sec" style="margin-top:0"><div class="sec-h"><span>QUOTA</span><span id="planType" class="state-badge" hidden></span></div><div id="quota"><div class="empty">Loading…</div></div></div>
   <div class="sec"><div class="sec-h"><span class="model-heading">MODEL <span id="modelSummary" class="model-summary" hidden></span></span><button id="modelToggle" aria-expanded="true" aria-controls="modelBody" aria-label="折叠 Model">−</button></div>
     <div id="modelBody">
@@ -354,6 +363,7 @@ async function load() {
     const d = await r.json();
     if (!saving && requestVersion === prefsVersion && d.prefs) { prefs = d.prefs; profiles = d.profiles || []; models = d.models || []; renderPrefs(); }
     const plan = String(d.planType || '');
+    renderUpdate(d.update);
     $('planType').hidden = !plan;
     $('planType').textContent = /^pro/i.test(plan) ? 'Pro' : /^plus$/i.test(plan) ? 'Plus' : plan;
     const isActive = d.displayState === 'active';
@@ -378,14 +388,38 @@ async function load() {
   } catch (e) { $('quota').innerHTML = `<div class="empty">Error: ${esc(e.message)}</div>`; }
 }
 $('refresh').onclick = () => { const button = $('refresh'); button.classList.remove('spin'); void button.offsetWidth; button.classList.add('spin'); setTimeout(() => button.classList.remove('spin'), 300); load(); };
-document.querySelectorAll('.copy').forEach((button) => button.addEventListener('click', async () => {
+async function copyText(button, text) {
   try {
-    await navigator.clipboard.writeText(button.dataset.copy);
+    await navigator.clipboard.writeText(text);
     button.classList.add('copied'); button.title = 'Copied';
     clearTimeout(button.copyTimer);
     button.copyTimer = setTimeout(() => { button.classList.remove('copied'); button.title = 'Copy command'; }, 1400);
   } catch { button.title = 'Copy failed'; }
-}));
+}
+document.querySelectorAll('.copy').forEach((button) => button.addEventListener('click', () => copyText(button, button.dataset.copy)));
+let dismissedUpdateVersion = null;
+function renderUpdate(update) {
+  const banner = $('updateBanner');
+  const version = update?.available === true ? String(update.latestVersion || '') : '';
+  if (!version || version === dismissedUpdateVersion) { banner.hidden = true; return; }
+  const command = String(update.updateCommand || '');
+  const release = String(update.releaseUrl || '');
+  const releaseUrl = /^https:\/\/[^\s"']+$/.test(release) ? release : '';
+  banner.innerHTML = `<span class="update-text">发现新版本 v${esc(version)}<span class="update-current">当前 v${esc(update.currentVersion)}</span></span><span class="update-actions"><button class="copy" data-copy="${esc(command)}" title="Copy command">复制命令</button>${releaseUrl ? `<a class="update-link" href="${esc(releaseUrl)}" target="_blank" rel="noopener noreferrer">查看更新</a>` : ''}<button class="update-dismiss" data-update-dismiss="${esc(version)}" aria-label="忽略此版本更新">忽略</button></span>`;
+  banner.hidden = false;
+}
+$('updateBanner').addEventListener('click', async (event) => {
+  const copy = event.target.closest('[data-copy]');
+  if (copy) { copyText(copy, copy.dataset.copy); return; }
+  const dismiss = event.target.closest('[data-update-dismiss]');
+  if (!dismiss) return;
+  const version = dismiss.dataset.updateDismiss;
+  dismissedUpdateVersion = version;
+  $('updateBanner').hidden = true;
+  try {
+    await fetchApi('/api/update/dismiss', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }) });
+  } catch {}
+});
 load();
 const visible = () => !document.hidden && innerWidth > 0 && innerHeight > 0;
 let wasVisible = visible();

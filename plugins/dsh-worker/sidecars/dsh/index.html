@@ -121,6 +121,13 @@
   .refresh { display: grid; place-items: center; padding: 5px; }
   .refresh svg { width: 14px; height: 14px; transition: transform .25s ease; }
   .refresh.spin svg { transform: rotate(180deg); }
+  .update-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: -6px 0 12px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--dim); font-size: 10.5px; }
+  .update-banner[hidden] { display: none; }
+  .update-text { color: var(--fg); }
+  .update-current { margin-left: 6px; color: var(--dim); font-weight: 400; }
+  .update-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+  .update-link { color: var(--green); font-size: 10.5px; text-decoration: none; white-space: nowrap; }
+  .update-link:hover, .update-link:focus-visible { text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -134,6 +141,8 @@
     </div>
     <button id="refresh" class="refresh" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.3 6A5.5 5.5 0 0 0 3.1 4.4L2 6m0 0V2.8M2 6h3.2M2.7 10a5.5 5.5 0 0 0 10.2 1.6L14 10m0 0v3.2M14 10h-3.2"/></svg></button>
   </div>
+
+  <div id="updateBanner" class="update-banner" hidden></div>
 
   <div id="swarmBanner" class="swarm" style="display:none">
     <div class="swarm-title" id="swarmTitle"></div>
@@ -207,6 +216,7 @@ let currentSwarmId = null;
 const expanded = new Set();
 let prefs = { tier: 'auto', effort: '' }, tiers = [], models = [];
 let prefsVersion = 0, pendingPatches = [], saving = false;
+let dismissedUpdateVersion = '';
 const fetchApi = (...args) => (window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch)(...args);
 function renderAuth(data) {
   if (!data?.authProfiles || !$('apiSelect')) return;
@@ -217,6 +227,39 @@ function renderAuth(data) {
   $('apiOverride').hidden = !data.authOverride;
   $('apiOverride').textContent = data.authOverride ? `${data.authOverride} 环境变量覆盖当前配置` : '';
 }
+function renderUpdate(update) {
+  const banner = $('updateBanner');
+  if (!banner) return;
+  const version = typeof update?.latestVersion === 'string' ? update.latestVersion : '';
+  if (!update?.available || !version || version === dismissedUpdateVersion) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    return;
+  }
+  const current = typeof update.currentVersion === 'string' ? update.currentVersion : '';
+  const command = typeof update.updateCommand === 'string' ? update.updateCommand : '';
+  const releaseUrl = typeof update.releaseUrl === 'string' && /^https:\/\/[^\s"'<>]+$/.test(update.releaseUrl) ? update.releaseUrl : '';
+  banner.dataset.version = version;
+  const markup = `<span class="update-text">发现新版本 v${esc(version)}${current ? `<span class="update-current">当前 v${esc(current)}</span>` : ''}</span><span class="update-actions">${command ? `<button class="command" data-copy="${esc(command)}" title="Copy ${esc(command)}">复制</button>` : ''}${releaseUrl ? `<a class="update-link" href="${esc(releaseUrl)}" target="_blank" rel="noopener noreferrer">查看更新</a>` : ''}<button class="update-dismiss" data-update-dismiss="1" title="忽略此版本">忽略</button></span>`;
+  if (banner.innerHTML !== markup) banner.innerHTML = markup;
+  banner.hidden = false;
+}
+async function dismissUpdateBanner() {
+  const banner = $('updateBanner');
+  const version = banner?.dataset?.version || '';
+  if (!version) return;
+  dismissedUpdateVersion = version;
+  banner.hidden = true;
+  banner.innerHTML = '';
+  try {
+    await fetchApi('/api/update/dismiss', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }) });
+  } catch { /* The banner stays dismissed for this session even if persistence fails. */ }
+}
+if ($('updateBanner')) $('updateBanner').addEventListener('click', (event) => {
+  const copy = event.target.closest('[data-copy]');
+  if (copy) { void copyToClipboard(copy); return; }
+  if (event.target.closest('[data-update-dismiss]')) void dismissUpdateBanner();
+});
 if ($('apiToggle')) $('apiToggle').onclick = () => {
   const open = $('apiBody').hidden; $('apiBody').hidden = !open; $('apiSummary').hidden = open;
   $('apiToggle').textContent = open ? '−' : '+'; $('apiToggle').setAttribute('aria-expanded', String(open));
@@ -471,6 +514,7 @@ async function load() {
     const query = new URLSearchParams({ conversationId, workspaces: JSON.stringify(workspaceUris) });
     const r = await fetchApi(`/api/status?${query}`);
     const d = await r.json();
+    renderUpdate(d.update);
     if (!saving && requestVersion === prefsVersion) renderAuth(d);
     if (!saving && requestVersion === prefsVersion && d.prefs) { prefs = d.prefs; tiers = d.tiers || []; models = d.models || []; renderPrefs(); }
     const isActive = d.displayState === 'active';
@@ -519,15 +563,16 @@ $('refresh').onclick = () => {
   setTimeout(() => button.classList.remove('spin'), 250);
   load();
 };
+async function copyToClipboard(button) {
+  try {
+    await navigator.clipboard.writeText(button.dataset.copy);
+    button.classList.add('copied');
+    button.title = 'Copied';
+    setTimeout(() => { button.classList.remove('copied'); button.title = `Copy ${button.dataset.copy}`; }, 1200);
+  } catch { button.title = 'Copy failed'; }
+}
 document.querySelectorAll('.command').forEach((button) => {
-  button.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(button.dataset.copy);
-      button.classList.add('copied');
-      button.title = 'Copied';
-      setTimeout(() => { button.classList.remove('copied'); button.title = `Copy ${button.dataset.copy}`; }, 1200);
-    } catch { button.title = 'Copy failed'; }
-  });
+  button.addEventListener('click', () => copyToClipboard(button));
 });
 load();
 setInterval(() => { if (visible()) load(); }, 3000);

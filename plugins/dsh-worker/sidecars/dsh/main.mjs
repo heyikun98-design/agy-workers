@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readPrefs, writePrefs, readTierCatalog, resolveAuthConfig, publicAuthProfiles, switchAuthProfile } from '../../lib/prefs.mjs';
+import { getUpdateStatus, dismissUpdateVersion } from '../../lib/update-check.mjs';
 
 export { resolveAuthConfig };
 
@@ -365,6 +366,7 @@ async function parseSession(entry) {
 }
 
 export async function getStatus(query = {}, options = {}) {
+  const updateCheck = options.updateCheck ?? (Object.keys(options).length === 0 ? {} : { enabled: false });
   const dshHome = options.dshHome || query.dshHome || DSH_HOME;
   const appDataDirs = options.appDataDirs || query.appDataDirs || defaultAppDataDirs();
   const conversationId = String(query.conversationId || '');
@@ -379,11 +381,12 @@ export async function getStatus(query = {}, options = {}) {
   const auth = Object.hasOwn(options, 'apiKey')
     ? (options.apiKey ? { mode: 'api', apiKey: options.apiKey, baseUrl: options.baseUrl || '' } : { mode: 'desktop' })
     : resolveAuthConfig(dshHome);
-  const [balance, models] = await Promise.all([
+  const [balance, models, update] = await Promise.all([
     (auth.mode === 'api' && auth.provider !== 'opencode-go')
       ? fetchApiBalance({ apiKey: auth.apiKey, baseUrl: options.baseUrl ?? auth.baseUrl, fetchImpl: options.fetchImpl })
       : Promise.resolve(null),
-    fetchApiModels({ auth, fetchImpl: options.fetchImpl })
+    fetchApiModels({ auth, fetchImpl: options.fetchImpl }),
+    getUpdateStatus(PLUGIN_ROOT, updateCheck).catch(() => null)
   ]);
   const swarmUpdated = timestamp(swarmInfo?.data?.updatedAt);
   const isRunning = t => t.status === 'running' && isPidAlive(t.pid) && now - timestamp(t.updatedAt || t.startedAt) <= 15 * 60_000;
@@ -478,6 +481,7 @@ export async function getStatus(query = {}, options = {}) {
     delegationFlow,
     summary: { totalTokens, ...usageSummary, totalCostCny, cacheHitRate: cacheDenominator > 0 ? Math.round(usageSummary.cacheReadTokens * 100 / cacheDenominator) : null },
     balance,
+    ...(update ? { update } : {}),
     sessions,
     updatedAt: new Date().toISOString()
   };
@@ -502,6 +506,13 @@ async function updateAuthProfile(body, options) {
   } catch { return { error: 'Unable to switch authentication profile' }; }
 }
 
+export function dismissUpdate(body = {}, options = {}) {
+  try {
+    const { dismissedVersion } = dismissUpdateVersion(body?.version, options.updateCheck);
+    return { ok: true, dismissedVersion };
+  } catch (err) { return { error: String(err?.message || err) }; }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const { Response, SidecarApp } = await import('sidecar_sdk');
   const app = new SidecarApp();
@@ -512,5 +523,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     catch (err) { return { error: String(err.message || err), displayedAgents: [], boardPosts: [], sessions: [] }; }
   }, 'GET');
   app.api('/api/prefs', body => updatePrefs(body), 'POST');
+  app.api('/api/update/dismiss', body => dismissUpdate(body), 'POST');
   app.run();
 }

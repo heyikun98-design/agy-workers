@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { getStatus, loadBackend, updatePrefs } from '../plugins/workers-hub/sidecars/hub/main.mjs';
+import { getStatus, loadBackend, updatePrefs, dismissUpdate } from '../plugins/workers-hub/sidecars/hub/main.mjs';
 
 const query = { conversationId: 'hub-test', workspaces: JSON.stringify(['/example/workspace']) };
 const codexCoordinator = { id: 'codex-model', name: 'Codex Model', effort: 'High' };
@@ -64,7 +64,7 @@ const merged = await getStatus(query, {
   codexModule: {
     async getStatus(actualQuery, options) {
       assert.equal(actualQuery, query);
-      assert.equal(options, codexOptions);
+      assert.deepEqual(options, { ...codexOptions, updateCheck: { enabled: false } });
       await dshStarted;
       return { ...codexData, coordinator: null };
     }
@@ -72,7 +72,7 @@ const merged = await getStatus(query, {
   dshModule: {
     getStatus(actualQuery, options) {
       assert.equal(actualQuery, query);
-      assert.equal(options, dshOptions);
+      assert.deepEqual(options, { ...dshOptions, updateCheck: { enabled: false } });
       markDshStarted();
       return dshStatus;
     }
@@ -93,6 +93,38 @@ const expectedPosts = posts.toReversed().map(post => ({
 }));
 assert.deepEqual(merged.board, expectedPosts.slice(0, 20));
 assert.deepEqual(merged.allBoardPosts, [...expectedPosts, { ...archivedPost, backend: 'codex' }]);
+
+const updateTmp = mkdtempSync(join(os.tmpdir(), 'workers-hub-update-'));
+try {
+  const cacheFile = join(updateTmp, 'update-check.json');
+  const now = Date.parse('2026-12-10T00:00:00Z');
+  writeFileSync(cacheFile, JSON.stringify({ latestVersion: '9.9.9', releaseUrl: 'https://example.com/releases/9.9.9', checkedAt: now }));
+  const updateCheck = { cacheFile, now, enabled: true, gitExec: () => { throw new Error('no git'); } };
+  const childOptions = [];
+  const updated = await getStatus(query, {
+    codexModule: { getStatus(actualQuery, options) { childOptions.push(options); return codexData; } },
+    dshModule: { getStatus(actualQuery, options) { childOptions.push(options); return dshStatus; } },
+    updateCheck
+  });
+  assert.equal(updated.update.available, true);
+  assert.equal(updated.update.latestVersion, '9.9.9');
+  assert.equal(updated.update.currentVersion, '0.2.0');
+  assert.equal(updated.update.releaseUrl, 'https://example.com/releases/9.9.9');
+  assert.equal(updated.update.updateCommand, 'git pull && bash scripts/install.sh --copy');
+  assert.equal('update' in updated.backends.codex, false);
+  assert.equal('update' in updated.backends.dsh, false);
+  assert.deepEqual(childOptions, [{ updateCheck: { enabled: false } }, { updateCheck: { enabled: false } }]);
+  assert.deepEqual(dismissUpdate({ version: '9.9.9' }, { updateCheck: { cacheFile } }), { ok: true, dismissedVersion: '9.9.9' });
+  const dismissed = await getStatus(query, {
+    codexModule: statusModule(codexData),
+    dshModule: statusModule(dshStatus),
+    updateCheck
+  });
+  assert.equal('update' in dismissed, false);
+  assert.deepEqual(dismissUpdate({ version: 'not-a-version' }), { error: 'Invalid version' });
+} finally {
+  rmSync(updateTmp, { recursive: true, force: true });
+}
 
 const withLegacyBoard = await getStatus(query, {
   codexModule: statusModule({ boardPosts: [sharedPost], allBoardPosts: [] }),
@@ -181,6 +213,9 @@ try {
   const detachedEntry = join(tmp, 'plugins', 'workers-hub', 'sidecars', 'hub', 'main.mjs');
   mkdirSync(dirname(detachedEntry), { recursive: true });
   copyFileSync(fileURLToPath(new URL('../plugins/workers-hub/sidecars/hub/main.mjs', import.meta.url)), detachedEntry);
+  const detachedLib = join(tmp, 'plugins', 'workers-hub', 'lib', 'update-check.mjs');
+  mkdirSync(dirname(detachedLib), { recursive: true });
+  copyFileSync(fileURLToPath(new URL('../plugins/workers-hub/lib/update-check.mjs', import.meta.url)), detachedLib);
   const detachedHub = await import(pathToFileURL(detachedEntry).href);
   const fakeHome = join(tmp, 'home');
   os.homedir = () => fakeHome;

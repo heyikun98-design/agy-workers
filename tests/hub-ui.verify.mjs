@@ -207,6 +207,53 @@ await settle();
 assert.equal(query().get('conversationId'), status.conversationId);
 assert.deepEqual(JSON.parse(query().get('workspaces')), ['file:///first workspace']);
 
+render(status);
+assert.equal(elements.updateBanner.hidden, true, 'update banner stays hidden without update data');
+assert.equal(markup('updateBanner'), '');
+render({ ...status, update: null });
+assert.equal(elements.updateBanner.hidden, true);
+assert.equal(markup('updateBanner'), '');
+const unsafeUpdate = {
+  available: true, currentVersion: `0.2.0${malicious}`, latestVersion: `9.9.9${malicious}`,
+  releaseUrl: 'javascript:alert(1)', updateCommand: `git pull ${malicious}`
+};
+render({ ...status, update: unsafeUpdate });
+assert.equal(elements.updateBanner.hidden, false);
+assert.match(markup('updateBanner'), /发现新版本 v9\.9\.9/);
+assert.ok(markup('updateBanner').includes(`当前 v0.2.0${escaped}`));
+assert.ok(markup('updateBanner').includes(`data-copy="git pull ${escaped}"`));
+assert.doesNotMatch(markup('updateBanner'), /<\/?script|javascript:|<img/i);
+assert.doesNotMatch(markup('updateBanner'), /<a /, 'non-https release URLs are not linked');
+assert.match(markup('updateBanner'), /data-dismiss-update="9\.9\.9/);
+const linkUpdate = {
+  ...unsafeUpdate, currentVersion: '0.2.0', latestVersion: '9.9.9',
+  releaseUrl: 'https://example.com/releases/9.9.9?x=1&y=2'
+};
+render({ ...status, update: linkUpdate });
+assert.match(markup('updateBanner'), /<a class="update-link" href="https:\/\/example\.com\/releases\/9\.9\.9\?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">查看更新<\/a>/);
+render({ ...status, update: { ...linkUpdate, releaseUrl: 'https://example.com/a b"' } });
+assert.doesNotMatch(markup('updateBanner'), /<a /, 'URLs with whitespace or quotes are not linked');
+render({ ...status, update: linkUpdate });
+assert.equal(elements.updateBanner.hidden, false);
+const dismissTarget = {
+  dataset: { dismissUpdate: '9.9.9' },
+  closest: selector => selector === '[data-dismiss-update]' ? dismissTarget : null
+};
+await elements.updateBanner.fire('click', { target: dismissTarget });
+await settle();
+assert.equal(elements.updateBanner.hidden, true, 'dismiss hides the banner');
+assert.equal(markup('updateBanner'), '');
+const dismissPost = requests.find(request => request.url === '/api/update/dismiss');
+assert.ok(dismissPost, 'dismiss posts to the sidecar');
+assert.equal(dismissPost.options.method, 'POST');
+assert.equal(dismissPost.options.headers['Content-Type'], 'application/json');
+assert.deepEqual(dismissPost.payload, { version: '9.9.9' });
+nextStatus = { ...status, update: linkUpdate };
+await load();
+assert.equal(elements.updateBanner.hidden, true, 'dismissed version stays hidden across polls');
+assert.equal(markup('updateBanner'), '');
+nextStatus = status;
+
 assert.equal(markup('agentState'), '2 working');
 assert.equal(elements.dot.className, 'dot active');
 assert.equal(markup('planType'), 'Pro');
