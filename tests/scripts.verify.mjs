@@ -7,7 +7,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repo = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
 const root = mkdtempSync(join(tmpdir(), 'agy-scripts-verify-'));
@@ -227,6 +227,95 @@ try {
   run('uninstall', ['--with-rules'], 0, override);
   assert.deepEqual(readdirSync(override.AGY_PLUGINS_DIR), ['personal-plugin']);
   assert.deepEqual(readdirSync(override.AGY_RULES_DIR), ['no-custom-agents.md']);
+
+  // Runtime smoke for a self-contained --copy install in an isolated HOME.
+  const runtimeHome = join(root, 'runtime home');
+  const runtimePlugins = join(runtimeHome, '.gemini', 'config', 'plugins');
+  const runtimeRules = join(runtimeHome, '.gemini', 'config', 'rules');
+  const runtimeCwd = join(root, 'runtime cwd');
+  mkdirSync(runtimeCwd);
+  const runtimeEnv = {
+    HOME: runtimeHome,
+    AGY_PLUGINS_DIR: runtimePlugins,
+    AGY_RULES_DIR: runtimeRules,
+    AGY_WORKERS_HUB_CODEX_SIDECAR: '',
+    AGY_WORKERS_HUB_DSH_SIDECAR: '',
+  };
+  assert.match(run('install', ['--copy'], 0, runtimeEnv), /Copied codex-worker/);
+  const runtimeWorkerEnv = { ...env, ...runtimeEnv };
+  const assertNoSymlinks = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const target = join(dir, entry.name);
+      assert.equal(lstatSync(target).isSymbolicLink(), false, `${target} must be a copy, not a symlink`);
+      if (entry.isDirectory()) assertNoSymlinks(target);
+    }
+  };
+  for (const name of pluginNames) {
+    assert.equal(lstatSync(join(runtimePlugins, name)).isDirectory(), true);
+    assertNoSymlinks(join(runtimePlugins, name));
+  }
+
+  // Copied dispatchers must print help without the source checkout on disk.
+  for (const [name, dispatchName] of [['codex-worker', 'codex-dispatch.mjs'], ['dsh-worker', 'dsh-dispatch.mjs']]) {
+    for (const args of [['--help'], ['swarm', '--help']]) {
+      const help = spawnSync(process.execPath, [join(runtimePlugins, name, 'bin', dispatchName), ...args], {
+        cwd: runtimeCwd, env: runtimeWorkerEnv, encoding: 'utf8', timeout: 15000,
+      });
+      assert.equal(help.status, 0, `${name} ${args.join(' ')}\n${help.stdout}${help.stderr}`);
+      assert.match(help.stdout, new RegExp(`Usage: ${dispatchName}`));
+    }
+  }
+
+  // Copied sidecars must import and expose their API from the copied tree only.
+  const sidecarEntries = ['codex-worker', 'dsh-worker'].map(name => pathToFileURL(
+    join(runtimePlugins, name, 'sidecars', name.replace('-worker', ''), 'main.mjs'),
+  ).href);
+  const importScript = `
+import os from 'node:os';
+const entries = ${JSON.stringify(sidecarEntries)};
+for (const entry of entries) {
+  const mod = await import(entry);
+  if (typeof mod.getStatus !== 'function' || typeof mod.updatePrefs !== 'function') {
+    throw new Error('missing sidecar exports: ' + entry);
+  }
+}
+console.log(JSON.stringify({ home: os.homedir(), count: entries.length }));
+`;
+  const imported = spawnSync(process.execPath, ['--input-type=module', '-e', importScript], {
+    cwd: runtimeCwd, env: runtimeWorkerEnv, encoding: 'utf8', timeout: 15000,
+  });
+  assert.equal(imported.status, 0, `${imported.stdout}${imported.stderr}`);
+  const importedResult = JSON.parse(imported.stdout.trim());
+  assert.equal(importedResult.home, runtimeHome);
+  assert.equal(importedResult.count, sidecarEntries.length);
+
+  // A missing sibling must resolve to "not installed", never to the host user's real home.
+  rmSync(join(runtimePlugins, 'codex-worker'), { recursive: true, force: true });
+  const hubEntry = pathToFileURL(join(runtimePlugins, 'workers-hub', 'sidecars', 'hub', 'main.mjs')).href;
+  const hubScript = `
+import os from 'node:os';
+const { getStatus } = await import(${JSON.stringify(hubEntry)});
+const status = await getStatus({ conversationId: 'missing-sibling' }, {
+  codex: { codexHome: ${JSON.stringify(join(runtimeHome, '.codex'))}, appDataDirs: [] },
+  dsh: { dshHome: ${JSON.stringify(join(runtimeHome, '.dsh'))}, appDataDirs: [], apiKey: null },
+  timeoutMs: 5000,
+});
+console.log(JSON.stringify({
+  home: os.homedir(),
+  codex: status.backends.codex,
+  dshAvailable: status.backends.dsh.available,
+  board: status.board,
+}));
+`;
+  const hubSmoke = spawnSync(process.execPath, ['--input-type=module', '-e', hubScript], {
+    cwd: runtimeCwd, env: runtimeWorkerEnv, encoding: 'utf8', timeout: 15000,
+  });
+  assert.equal(hubSmoke.status, 0, `${hubSmoke.stdout}${hubSmoke.stderr}`);
+  const hubResult = JSON.parse(hubSmoke.stdout.trim());
+  assert.equal(hubResult.home, runtimeHome);
+  assert.deepEqual(hubResult.codex, { available: false, error: 'not installed' });
+  assert.equal(hubResult.dshAvailable, true);
+  assert.deepEqual(hubResult.board, []);
 
   const conflict = join(rules, ruleNames.at(-1));
   symlinkSync(join(root, 'not-found'), conflict);

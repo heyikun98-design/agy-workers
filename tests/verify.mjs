@@ -1792,6 +1792,229 @@ else process.exit(Number(process.env.P2_EXIT || 0));
   }
 }
 
+async function testSwarmAddWakeContracts() {
+  console.log('\n=== Swarm add/wake completion contracts (both engines) ===');
+  const pass = 'status: PASS\nscope_compliance: PASS\nchanged_files: []\nchecks_passed: [unit]\nchecks_failed: []\nblockers: []';
+  const blockedReceipt = 'status: BLOCKED\nscope_compliance: PASS\nchanged_files: []\nchecks_passed: []\nchecks_failed: []\nblockers: []';
+  const usageFor = (engine, runs) => engine === 'codex'
+    ? { inputTokens: 100 * runs, cachedInputTokens: 40 * runs, outputTokens: 20 * runs, totalTokens: 120 * runs }
+    : { inputTokens: 100 * runs, outputTokens: 20 * runs, cacheReadTokens: 40 * runs, totalTokens: 120 * runs, steps: runs };
+
+  for (const [engine, dispatch, homeKey, main] of [['codex', CODEX_DISPATCH, 'CODEX_HOME', CODEX_MAIN], ['dsh', DSH_DISPATCH, 'DSH_HOME', DSH_MAIN]]) {
+    const tmp = mkdtempSync(join(tmpdir(), `contracts-${engine}-`));
+    try {
+      const { repo } = initTempGitRepo(tmp);
+      const home = join(tmp, 'home'), fake = join(tmp, 'contract-worker');
+      writeFileSync(fake, `#!/usr/bin/env node
+const codex = process.env.CONTRACT_ENGINE === 'codex';
+const usage = codex
+  ? { input_tokens: 100, cached_input_tokens: 40, output_tokens: 20 }
+  : { inputTokens: 100, outputTokens: 20, cacheReadTokens: 40, totalTokens: 120 };
+console.log(JSON.stringify(codex ? { type: 'thread.started', thread_id: 'contract-session' } : { type: 'session', sessionId: 'contract-session' }));
+console.log(JSON.stringify(codex ? { type: 'turn.completed', usage } : { type: 'status', phase: 'step_end', usage }));
+const text = process.env.CONTRACT_TEXT || 'status: PASS';
+console.log(JSON.stringify(codex ? { type: 'item.completed', item: { type: 'agent_message', text } } : { type: 'final', text }));
+if (process.env.CONTRACT_STDERR) console.error(process.env.CONTRACT_STDERR);
+process.exit(Number(process.env.CONTRACT_EXIT || 0));
+`);
+      chmodSync(fake, 0o755);
+      const baseEnv = { [homeKey]: home, CODEX_BIN: fake, DSH_BIN: fake, CODEX_SANDBOX_EXEC_BIN: '/usr/bin/true', CONTRACT_ENGINE: engine, CONTRACT_TEXT: pass };
+      const conversationId = `contract-${engine}-conversation`;
+      const call = (args, input, extra = {}) => run('node', [dispatch, ...args], { cwd: repo, env: { ...baseEnv, ...extra }, input });
+      const ok = r => assert.equal(r.code, 0, `${engine}: ${r.stdout}\n${r.stderr}`);
+      const init = call(['swarm', 'init', '--cwd', repo, '--title', `Contracts ${engine}`, '--conversation', conversationId]);
+      ok(init);
+      const sid = init.stdout.match(/swarm:\s+(\S+)/i)[1];
+      const dir = join(home, 'swarms', sid), sf = join(dir, 'swarm.json'), board = join(dir, 'board.md');
+      const state = () => JSON.parse(readFileSync(sf, 'utf8')).workers;
+      const latestBoardEntry = author => {
+        const raw = readFileSync(board, 'utf8');
+        const pattern = new RegExp(`^### \\[([^\\]]+)\\] @${author}$`, 'gm');
+        let match, last;
+        while ((match = pattern.exec(raw))) last = match;
+        assert.ok(last, `${engine}: missing board entry for @${author}`);
+        const rest = raw.slice(last.index + last[0].length).replace(/^\n/, '');
+        const next = rest.search(/^### \[/m);
+        return { header: last[0], fullTime: last[1], body: (next === -1 ? rest : rest.slice(0, next)).trim() };
+      };
+      const boardHeadline = author => latestBoardEntry(author).body.split('\n')[0];
+      const specs = (names, workspace = 'inherit') => names.map(name => ({ name, workspace, brief: 'Characterize add/wake completion contract.' }));
+      const addMany = (names, extra = {}, workspace = 'inherit') => call(['swarm', 'add', '--swarm', sid, '--concurrency', '8', '-'], JSON.stringify(specs(names, workspace)), extra);
+      const add = (name, extra = {}, workspace = 'inherit') => addMany([name], extra, workspace);
+      const wake = (name, extra = {}) => call(['swarm', 'wake', '--swarm', sid, '--name', name, '-m', 'Continue the task.'], undefined, extra);
+      const wakeMany = (names, extra = {}) => call(['swarm', 'wake', '--swarm', sid, '--concurrency', '8', '-'], JSON.stringify(names.map(name => ({ name, message: 'Continue the task.' }))), extra);
+      const renderedUsage = engine === 'codex' ? '120 tok (new 60, cached 40, out 20)' : '120 tok (new 100, cached 40, out 20)';
+
+      // add: one run, per-run usage, persisted output, eligible pass gate.
+      const initial = add('usage');
+      ok(initial);
+      let w = state().usage;
+      assert.equal(w.state, 'waiting');
+      assert.equal(w.runAttempt, 1);
+      assert.equal(w.receiptOutcome, 'pass');
+      assert.equal(w.receipt.valid, true);
+      assert.equal(w.receipt.status, 'PASS');
+      assert.equal(w.landEligible, true);
+      assert.deepEqual(w.landBlockReasons, []);
+      assert.deepEqual(w.usage, usageFor(engine, 1), `${engine}: add stores this run's usage`);
+      assert.match(w.outputPath, new RegExp(`outputs/usage-${w.executionId}-a1\\.md$`));
+      assert.equal(readFileSync(w.outputPath, 'utf8'), pass);
+      assert.match(initial.stdout, /## (?:Codex|DSH) Swarm Add \(1 workers, concurrency=1\)/);
+      assert.match(initial.stdout, /### \[WAITING\] @usage /);
+      assert.ok(initial.stdout.includes(renderedUsage), `${engine}: add reports per-run usage: ${initial.stdout}`);
+      assert.match(latestBoardEntry('usage').header, /^### \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] @usage$/);
+      assert.equal(boardHeadline('usage'), 'status: PASS | scope: PASS | gate: eligible');
+      const firstOutput = w.outputPath, firstExecution = w.executionId;
+
+      // wake: runAttempt advances, the same execution keeps its first output, and usage accumulates.
+      const wake1 = wake('usage');
+      ok(wake1);
+      w = state().usage;
+      assert.equal(w.runAttempt, 2);
+      assert.equal(w.executionId, firstExecution);
+      assert.equal(w.wakeCount, 1);
+      assert.equal(w.state, 'waiting');
+      assert.deepEqual(w.usage, usageFor(engine, 2), `${engine}: wake accumulates usage across runs`);
+      assert.match(w.outputPath, new RegExp(`outputs/usage-${w.executionId}-a2\\.md$`));
+      assert.notEqual(w.outputPath, firstOutput);
+      assert.equal(readFileSync(firstOutput, 'utf8'), pass);
+      assert.equal(readFileSync(w.outputPath, 'utf8'), pass);
+      assert.match(wake1.stdout, /## (?:Codex|DSH) Swarm Wake \(1 workers\)/);
+      assert.match(wake1.stdout, /### \[WAITING\] @usage /);
+      // The wake batch header reports this run only; the persisted contract above is cumulative.
+      assert.ok(wake1.stdout.includes(renderedUsage), `${engine}: wake header reports the current run: ${wake1.stdout}`);
+      assert.equal(boardHeadline('usage'), 'status: PASS | scope: PASS | gate: eligible');
+
+      const wake2 = wake('usage');
+      ok(wake2);
+      w = state().usage;
+      assert.equal(w.runAttempt, 3);
+      assert.equal(w.wakeCount, 2);
+      assert.deepEqual(w.usage, usageFor(engine, 3), `${engine}: second wake keeps accumulating`);
+      assert.match(w.outputPath, /-a3\.md$/);
+      assert.equal(boardHeadline('usage'), 'status: PASS | scope: PASS | gate: eligible');
+
+      // Real sidecar projection: the board headline is the first structured status line.
+      const sidecar = await import(main);
+      const view = await sidecar.getStatus({ conversationId }, engine === 'codex'
+        ? { codexHome: home, appDataDirs: [] }
+        : { dshHome: home, appDataDirs: [], apiKey: null });
+      const usagePost = view.allBoardPosts.find(post => post.author === 'usage');
+      assert.ok(usagePost, `${engine}: sidecar did not project the usage board post`);
+      assert.equal(usagePost.body.split('\n')[0], 'status: PASS | scope: PASS | gate: eligible');
+      assert.equal(usagePost.summary, 'status: PASS | scope: PASS | gate: eligible');
+      assert.equal(usagePost.hasMore, true);
+      assert.equal(view.displayedAgents.find(agent => agent.id === 'usage')?.lastReport, 'status: PASS | scope: PASS | gate: eligible');
+
+      // add on an existing name starts a fresh execution with per-run usage again.
+      const readd = add('usage');
+      ok(readd);
+      w = state().usage;
+      assert.equal(w.runAttempt, 1);
+      assert.equal(w.wakeCount, 0);
+      assert.notEqual(w.executionId, firstExecution);
+      assert.deepEqual(w.usage, usageFor(engine, 1), `${engine}: add resets to per-run usage`);
+      assert.match(w.outputPath, new RegExp(`outputs/usage-${w.executionId}-a1\\.md$`));
+
+      // Failed run: ineligible gate tag is derived from persisted reasons.
+      const failedAdd = add('failed', { CONTRACT_EXIT: '7', CONTRACT_STDERR: 'contract failure' }, 'share');
+      assert.notEqual(failedAdd.code, 0);
+      w = state().failed;
+      assert.equal(w.state, 'failed');
+      assert.equal(w.runAttempt, 1);
+      assert.equal(w.receiptOutcome, 'pass');
+      assert.equal(w.landEligible, false);
+      assert.deepEqual(w.landBlockReasons, ['worker_not_waiting']);
+      assert.deepEqual(w.usage, usageFor(engine, 1));
+      assert.match(failedAdd.stdout, /### \[FAIL\(7\)\] @failed /);
+      assert.match(failedAdd.stdout, /Gate: INELIGIBLE \(worker_not_waiting\)/);
+      assert.equal(boardHeadline('failed'), 'status: FAIL(7) | scope: PASS | gate: blocked(worker_not_waiting)');
+      const failedWake = wake('failed', { CONTRACT_EXIT: '7', CONTRACT_STDERR: 'contract failure' });
+      assert.notEqual(failedWake.code, 0);
+      w = state().failed;
+      assert.equal(w.runAttempt, 2);
+      assert.equal(w.state, 'failed');
+      assert.deepEqual(w.usage, usageFor(engine, 2));
+      assert.deepEqual(w.landBlockReasons, ['worker_not_waiting']);
+      assert.match(failedWake.stdout, /### \[FAIL\(7\)\] @failed /);
+      assert.match(failedWake.stdout, /Gate: INELIGIBLE \(worker_not_waiting\)/);
+      assert.equal(boardHeadline('failed'), 'status: FAIL(7) | scope: PASS | gate: blocked(worker_not_waiting)');
+
+      // Blocked run: blocked receipt keeps its gate reasons and its own batch header.
+      const blockedAdd = add('blocked', { CONTRACT_TEXT: blockedReceipt }, 'share');
+      assert.notEqual(blockedAdd.code, 0);
+      w = state().blocked;
+      assert.equal(w.state, 'blocked');
+      assert.equal(w.receiptOutcome, 'blocked');
+      assert.equal(w.receipt.status, 'BLOCKED');
+      assert.equal(w.landEligible, false);
+      assert.deepEqual(w.landBlockReasons, ['worker_not_waiting', 'receipt_not_pass']);
+      assert.match(blockedAdd.stdout, /### \[BLOCKED\(3\)\] @blocked /);
+      assert.match(blockedAdd.stdout, /Gate: INELIGIBLE \(worker_not_waiting, receipt_not_pass\)/);
+      assert.equal(boardHeadline('blocked'), 'status: BLOCKED(3) | scope: PASS | gate: blocked(worker_not_waiting, receipt_not_pass)');
+      const blockedWake = wake('blocked', { CONTRACT_TEXT: blockedReceipt });
+      assert.notEqual(blockedWake.code, 0);
+      w = state().blocked;
+      assert.equal(w.runAttempt, 2);
+      assert.equal(w.state, 'blocked');
+      assert.deepEqual(w.usage, usageFor(engine, 2));
+      assert.match(blockedWake.stdout, /### \[BLOCKED\(3\)\] @blocked /);
+      assert.match(blockedWake.stdout, /Gate: INELIGIBLE \(worker_not_waiting, receipt_not_pass\)/);
+      assert.equal(boardHeadline('blocked'), 'status: BLOCKED(3) | scope: PASS | gate: blocked(worker_not_waiting, receipt_not_pass)');
+
+      // status exposes the same stored gate tags for share workers.
+      const status = call(['swarm', 'status', '--swarm', sid]);
+      ok(status);
+      assert.match(status.stdout, /@failed \[failed\][^\n]*gate=blocked\(worker_not_waiting\)/);
+      assert.match(status.stdout, /@blocked \[blocked\][^\n]*gate=blocked\(worker_not_waiting, receipt_not_pass\)/);
+
+      // Missing and killed workers fail the wake without creating state.
+      const ghost = wake('ghost');
+      assert.equal(ghost.code, 1);
+      assert.match(ghost.stdout, /### \[FAIL\(1\)\] @ghost /);
+      assert.match(ghost.stdout, /Output-Error: output unavailable/);
+      assert.match(ghost.stdout, /Worker @ghost not found or already killed\./);
+      assert.equal(state().ghost, undefined);
+      ok(call(['swarm', 'kill', '--swarm', sid, '--name', 'failed']));
+      const killedWake = wake('failed');
+      assert.equal(killedWake.code, 1);
+      assert.match(killedWake.stdout, /Worker @failed not found or already killed\./);
+
+      // 8k cap applies to wake batches too, with the full index persisted under outputs/.
+      const marker = `CONTRACT-LONG-${engine}`;
+      const longText = `${marker}\n${'evidence '.repeat(500)}\n${pass}`;
+      const capNames = Array.from({ length: 40 }, (_, i) => `cap${i}`);
+      const capAdd = addMany(capNames, { CONTRACT_TEXT: longText });
+      ok(capAdd);
+      assert.ok(capAdd.stdout.length <= 8000, `${engine}: capped add stdout`);
+      assert.doesNotMatch(capAdd.stdout, new RegExp(marker));
+      const capAddBatch = capAdd.stdout.match(/Batch-Index: (.+)/)?.[1].trim();
+      assert.ok(capAddBatch?.startsWith(join(dir, 'outputs', 'batch-')), `${engine}: add batch index path`);
+      const addIndex = readFileSync(capAddBatch, 'utf8');
+      for (const name of capNames) {
+        assert.ok(addIndex.includes(`Output: ${state()[name].outputPath}`), `${engine}: add index lists @${name}`);
+        assert.ok(readFileSync(state()[name].outputPath, 'utf8').includes(marker));
+      }
+      const capWake = wakeMany(capNames, { CONTRACT_TEXT: longText });
+      ok(capWake);
+      assert.ok(capWake.stdout.length <= 8000, `${engine}: capped wake stdout`);
+      assert.doesNotMatch(capWake.stdout, new RegExp(marker));
+      const capWakeBatch = capWake.stdout.match(/Batch-Index: (.+)/)?.[1].trim();
+      assert.ok(capWakeBatch?.startsWith(join(dir, 'outputs', 'batch-')), `${engine}: wake batch index path`);
+      const wakeIndex = readFileSync(capWakeBatch, 'utf8');
+      for (const name of capNames) {
+        const capWorker = state()[name];
+        assert.equal(capWorker.runAttempt, 2);
+        assert.deepEqual(capWorker.usage, usageFor(engine, 2), `${engine}: @${name} wake usage accumulates`);
+        assert.ok(wakeIndex.includes(`Output: ${capWorker.outputPath}`), `${engine}: wake index lists @${name}`);
+        assert.ok(readFileSync(capWorker.outputPath, 'utf8').includes(marker));
+      }
+
+      console.log(`  [PASS] ${engine}: add/wake usage, gates, outputs, headlines, wake handling and 8k caps`);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  }
+}
+
 async function main() {
   // The suite uses fake workers; keep unrelated tests independent of the host Seatbelt.
   process.env.CODEX_SANDBOX_EXEC_BIN = '/usr/bin/true';
@@ -1806,6 +2029,7 @@ async function main() {
   }
 
   await testPhaseTwoOutputs();
+  await testSwarmAddWakeContracts();
   await testReceiptAndLandingGate();
   await testSwarmSidecarContract();
   await testCodexModelPreferences();
