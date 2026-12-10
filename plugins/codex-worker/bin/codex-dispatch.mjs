@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { withDirLock } from '../lib/dir-lock.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -277,32 +278,6 @@ function getSwarmDir(swarmId) {
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-}
-
-function withDirLock(lockPath, fn, { timeoutMs = 15000, staleMs = 60000 } = {}) {
-  const started = Date.now();
-  for (;;) {
-    try {
-      mkdirSync(lockPath);
-      try { writeFileSync(join(lockPath, 'owner.json'), JSON.stringify({ pid: process.pid, at: Date.now() })); }
-      catch (e) { rmSync(lockPath, { recursive: true, force: true }); throw e; }
-      break;
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      try {
-        const age = Date.now() - statSync(lockPath).mtimeMs;
-        let owner;
-        try { owner = JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8')); } catch { /* creator may still be writing */ }
-        if ((owner && (!isPidAlive(owner.pid) || Date.now() - owner.at > staleMs)) || (!owner && age > staleMs)) {
-          rmSync(lockPath, { recursive: true, force: true });
-          continue;
-        }
-      } catch (err) { if (err.code === 'ENOENT') continue; throw err; }
-      if (Date.now() - started >= timeoutMs) throw new Error(`Timed out waiting for lock: ${lockPath}`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
-  }
-  try { return fn(); } finally { rmSync(lockPath, { recursive: true, force: true }); }
 }
 
 function resolveAgContext(explicitConvId = '') {

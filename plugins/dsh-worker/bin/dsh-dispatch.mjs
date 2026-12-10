@@ -3,6 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { withDirLock } from '../lib/dir-lock.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkerSelection, resolveAuthConfig } from '../lib/prefs.mjs';
@@ -368,26 +369,6 @@ function getSwarmDir(swarmId) {
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-}
-
-function withDirLock(lockPath, fn, { timeoutMs = 15000, staleMs = 60000 } = {}) {
-  const start = Date.now();
-  mkdirSync(dirname(lockPath), { recursive: true });
-  for (;;) {
-    try { mkdirSync(lockPath); break; } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      let stale = false;
-      try {
-        const owner = JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8'));
-        stale = !pidAlive(owner.pid) || Date.now() - owner.at > staleMs;
-      } catch { try { stale = Date.now() - lstatSync(lockPath).mtimeMs > staleMs; } catch {} }
-      if (stale) { rmSync(lockPath, { recursive: true, force: true }); continue; }
-      if (Date.now() - start >= timeoutMs) throw new Error(`Timed out acquiring lock ${lockPath}`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
-  }
-  try { writeFileSync(join(lockPath, 'owner.json'), JSON.stringify({ pid: process.pid, at: Date.now() })); return fn(); }
-  finally { rmSync(lockPath, { recursive: true, force: true }); }
 }
 
 function loadCurrentSwarm(explicitId = '', explicitConvId = '', cwd = process.cwd()) {
