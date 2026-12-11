@@ -518,8 +518,16 @@ function renderAgent(a) {
   const status = statusLabel(a.status);
   const { name, activity, nameTitle } = a.headline;
   const codex = a.backend === 'codex';
-  const model = codex ? a.model || a.profile || 'codex' : `${a.tier || 'flash'}/${a.effort || 'high'}`;
-  const provenance = codex && a.model && a.profile && a.profile !== a.model ? `${a.model} (profile: ${a.profile})` : model;
+  const codexBase = a.model || a.profile || 'codex';
+  const effort = codex ? (a.reasoningEffort || '') : (a.effort || 'high');
+  const model = codex
+    ? (effort ? `${codexBase}/${effort}` : codexBase)
+    : (a.model ? `${a.model}/${effort}` : `${a.tier || 'flash'}/${effort}`);
+  const provenance = codex
+    ? (a.model && a.profile && a.profile !== a.model
+        ? `${a.model} (profile: ${a.profile}${effort ? `, effort: ${effort}` : ''})`
+        : effort ? `${codexBase} (effort: ${effort})` : model)
+    : (a.model ? `${model} (tier: ${a.tier || 'flash'})` : model);
   return `<div class="agent ${esc(a.backend)}${running ? ' running' : ''}${selected ? ' selected' : ''}" role="button" tabindex="0" aria-pressed="${esc(selected)}" data-agent="${esc(key)}">
     <div class="row"><span class="dot ${esc(dotOf(a))}"></span><span class="name"${nameTitle ? ` title="${esc(nameTitle)}"` : ''}>${esc(name)}</span><span class="engine-badge">${esc(a.backend)}</span><span class="pill ${codex ? 'sol' : 'pro'}" title="${esc(provenance)}">${esc(model)}</span>${a.workspace ? `<span class="pill" title="${esc(a.workspace)}">${esc(a.workspace)}</span>` : ''}<span class="state-badge status-${esc(status)}">${esc(status)}</span></div>
     ${activity ? `<div class="activity">${esc(activity)}</div>` : ''}${renderMetrics(a, running)}

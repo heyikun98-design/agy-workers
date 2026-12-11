@@ -4,6 +4,10 @@ Notable changes to agy-workers are recorded here.
 
 ## [Unreleased]
 
+- Show effective model/effort pills in worker sidecars and Workers Hub; persist Codex `reasoningEffort` and inherit it on swarm wake. Apply saved DSH OpenCode Go model preferences to single/swarm only with matching authentication, clearing the effective model for other auth modes.
+- Emit concise one-line `[codex-dispatch]` / `[dsh-dispatch]` sidebar override notices on stderr without global PreInvocation preference hooks; tighten both worker skills’ user-reply hygiene.
+- Remove unused dispatch, Codex sidecar, and token-collector helpers; shorten bilingual model-selection guidance and remove redundant standalone contract lint from full verification instructions.
+
 - Add an optional, 24h-cached version update reminder to the Workers Hub, Codex Worker, and DSH Worker sidecars (a quiet, dismissible top banner with a copyable update command and release/changelog link) and to `scripts/doctor.sh` (`--no-update-check`), backed by three byte-identical plugin-local `lib/update-check.mjs` modules; align `plugins/workers-hub/plugin.json` to `0.2.0`.
 - Keep update reminders quiet when offline, when the local version is at least the remote version, on local Git checkouts ahead of upstream, and when opted out via `AGY_WORKERS_NO_UPDATE_CHECK=1`, `~/.config/agy-workers/no-update-check`, or `git config agy-workers.updateCheck false`.
 

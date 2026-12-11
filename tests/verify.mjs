@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -14,26 +14,23 @@ const require = createRequire(import.meta.url);
 const { Logs } = require('../plugins/codex-worker/lib/logs.cjs');
 const CODEX_DISPATCH = fileURLToPath(new URL('../plugins/codex-worker/bin/codex-dispatch.mjs', import.meta.url));
 const DSH_DISPATCH = fileURLToPath(new URL('../plugins/dsh-worker/bin/dsh-dispatch.mjs', import.meta.url));
+const CODEX_STATUS = fileURLToPath(new URL('../plugins/codex-worker/bin/codex-status.cjs', import.meta.url));
 const CODEX_MAIN = fileURLToPath(new URL('../plugins/codex-worker/sidecars/codex/main.mjs', import.meta.url));
 const DSH_MAIN = fileURLToPath(new URL('../plugins/dsh-worker/sidecars/dsh/main.mjs', import.meta.url));
 
 function run(cmd, args, opts = {}) {
-  try {
-    const out = execFileSync(cmd, args, {
-      cwd: opts.cwd,
-      env: { ...process.env, ...(opts.env || {}) },
-      encoding: 'utf8',
-      input: opts.input,
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-    return { code: 0, stdout: out, stderr: '' };
-  } catch (err) {
-    return {
-      code: err.status ?? 1,
-      stdout: String(err.stdout || ''),
-      stderr: String(err.stderr || '')
-    };
-  }
+  const res = spawnSync(cmd, args, {
+    cwd: opts.cwd,
+    env: { ...process.env, ...(opts.env || {}) },
+    encoding: 'utf8',
+    input: opts.input,
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  return {
+    code: res.error ? 1 : (res.status ?? 1),
+    stdout: String(res.stdout || ''),
+    stderr: String(res.stderr || '')
+  };
 }
 
 function runAsync(cmd, args, opts = {}) {
@@ -41,13 +38,14 @@ function runAsync(cmd, args, opts = {}) {
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
       env: { ...process.env, ...(opts.env || {}) },
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: [opts.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe']
     });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (c) => (stdout += c));
     child.stderr.on('data', (c) => (stderr += c));
     child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    if (opts.input !== undefined) child.stdin.end(opts.input);
   });
 }
 
@@ -1001,6 +999,194 @@ async function testDshPrefsAndOverride() {
     }
     console.log('  [PASS] preferences, catalog, validation, and single/swarm override and restore');
   } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+async function testPrefsDispatchNoticesAndPersistence() {
+  console.log('\n=== Testing prefs override notices and persisted selections ===');
+  const tmp = mkdtempSync(join(tmpdir(), 'prefs-dispatch-'));
+  try {
+    const repo = initTempGitRepo(tmp).repo;
+    const codexHome = join(tmp, 'codex-home'), dshHome = join(tmp, 'dsh-home');
+    mkdirSync(codexHome, { recursive: true });
+    mkdirSync(dshHome, { recursive: true });
+    const codexLog = join(tmp, 'codex-args.jsonl'), dshLog = join(tmp, 'dsh-args.jsonl');
+    const codexBin = join(tmp, 'fake-codex.cjs'), dshBin = join(tmp, 'fake-dsh');
+    writeFileSync(codexBin, `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(process.env.ARGS_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\nconsole.log(JSON.stringify({type:'thread.started',thread_id:'prefs-thread'}));\nconsole.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'ok'}}));\n`);
+    writeFileSync(dshBin, `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(process.env.ARGS_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\nconsole.log(JSON.stringify({type:'final', text:'ok'}));\n`);
+    chmodSync(codexBin, 0o755);
+    chmodSync(dshBin, 0o755);
+    const codexEnv = { CODEX_HOME: codexHome, CODEX_BIN: codexBin, ARGS_LOG: codexLog, CODEX_SANDBOX_EXEC_BIN: '/usr/bin/true' };
+    const dshEnv = { DSH_HOME: dshHome, DSH_BIN: dshBin, ARGS_LOG: dshLog, DSH_PATCH_PATH: '', DSH_USE_ENV_AUTH: '1', DEEPSEEK_API_KEY: '', OPENCODE_API_KEY: '' };
+    const codexPrefs = require('../plugins/codex-worker/lib/prefs.cjs');
+    const cleanOutput = result => {
+      assert.doesNotMatch(result.stderr + result.stdout, /effective=|requested=|overridden_by_prefs|prefs override/);
+    };
+    const codexCall = (args, input) => {
+      const result = run('node', [CODEX_DISPATCH, ...args], { env: codexEnv, input });
+      assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
+      cleanOutput(result);
+      return result;
+    };
+    const dshCall = (args, input, env = {}) => {
+      const result = run('node', [DSH_DISPATCH, ...args], { env: { ...dshEnv, ...env }, input });
+      assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
+      cleanOutput(result);
+      return result;
+    };
+    const lastArgs = log => JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1));
+
+    // Codex: the immediate stderr notice reports the clean selected model/effort.
+    codexPrefs.writePrefs(codexHome, { profile: 'terra', model: 'gpt-6.2-sol', reasoningEffort: 'xhigh' });
+    const codexSingle = codexCall(['single', '--cwd', repo, '--skip-git-repo-check', '--profile', 'luna', '--effort', 'low'], 'notice\n');
+    assert.match(codexSingle.stderr, /^\[codex-dispatch\] single: gpt-6\.2-sol\/xhigh$/m);
+    assert.doesNotMatch(codexSingle.stderr, /swarm:/);
+    let codexTasks = JSON.parse(readFileSync(join(codexHome, 'codex-worker-state.json'), 'utf8')).tasks;
+    assert.equal(codexTasks.at(-1).reasoningEffort, 'xhigh');
+    assert.equal(codexTasks.at(-1).overriddenByPrefs, undefined);
+
+    codexPrefs.writePrefs(codexHome, { profile: 'auto', model: '', reasoningEffort: '' });
+    const codexAuto = codexCall(['single', '--cwd', repo, '--skip-git-repo-check', '--profile', 'luna', '--effort', 'low'], 'auto\n');
+    assert.doesNotMatch(codexAuto.stderr, /\[codex-dispatch\]/);
+
+    // Codex: swarm add persists reasoningEffort and the recorded value is inherited on wake.
+    codexPrefs.writePrefs(codexHome, { profile: 'terra', reasoningEffort: 'high' });
+    const codexInit = codexCall(['swarm', 'init', '--cwd', repo, '--title', 'Prefs Codex']);
+    const codexSwarm = codexInit.stdout.match(/swarm:\s+(\S+)/i)[1];
+    const codexAdd = codexCall(['swarm', 'add', '--swarm', codexSwarm, '-'], JSON.stringify([
+      { name: 'prefs-worker', profile: 'luna', reasoningEffort: 'low', sandbox: 'read-only', workspace: 'inherit', brief: 'prefs' }
+    ]));
+    assert.match(codexAdd.stderr, /^\[codex-dispatch\] @prefs-worker: terra\/high$/m);
+    const codexStatePath = join(codexHome, 'swarms', codexSwarm, 'swarm.json');
+    const codexState = () => JSON.parse(readFileSync(codexStatePath, 'utf8'));
+    assert.equal(codexState().workers['prefs-worker'].reasoningEffort, 'high');
+    assert.equal(codexState().workers['prefs-worker'].overriddenByPrefs, undefined);
+
+    codexPrefs.writePrefs(codexHome, { profile: 'auto', model: '', reasoningEffort: '' });
+    const codexWakeAuto = codexCall(['swarm', 'wake', '--swarm', codexSwarm, '--name', 'prefs-worker', '-m', 'continue']);
+    assert.doesNotMatch(codexWakeAuto.stderr, /\[codex-dispatch\]/);
+    let wakeArgs = lastArgs(codexLog);
+    assert.equal(wakeArgs[wakeArgs.indexOf('-c') + 1], 'model_reasoning_effort=high');
+    assert.equal(codexState().workers['prefs-worker'].reasoningEffort, 'high');
+
+    codexPrefs.writePrefs(codexHome, { profile: 'auto', model: '', reasoningEffort: 'max' });
+    const codexWakeOverridden = codexCall(['swarm', 'wake', '--swarm', codexSwarm, '--name', 'prefs-worker', '-m', 'max']);
+    assert.match(codexWakeOverridden.stderr, /^\[codex-dispatch\] @prefs-worker: terra\/max$/m);
+    wakeArgs = lastArgs(codexLog);
+    assert.equal(wakeArgs[wakeArgs.indexOf('-c') + 1], 'model_reasoning_effort=max');
+    assert.equal(codexState().workers['prefs-worker'].reasoningEffort, 'max');
+    assert.equal(codexState().workers['prefs-worker'].overriddenByPrefs, undefined);
+    codexCall(['swarm', 'status', '--swarm', codexSwarm]);
+    const codexBoard = codexInit.stdout.match(/Board:\s+(\S+)/i)[1];
+    assert.doesNotMatch(readFileSync(codexBoard, 'utf8'), /effective=|requested=|overridden_by_prefs|prefs override/);
+
+    // DSH: model overrides are only effective (and therefore advertised) under
+    // OpenCode Go auth, matching resolvePatches()'s runtime model patch.
+    const patchFilesFrom = (args) => {
+      const files = [];
+      for (let i = 0; i < args.length; i++) if (args[i] === '--patch' && args[i + 1]) files.push(args[i + 1]);
+      return files;
+    };
+    const patchTexts = (args) => patchFilesFrom(args).map(file => readFileSync(file, 'utf8'));
+
+    writeDshPrefs(dshHome, { tier: 'pro', model: 'future/model-v8', effort: 'max' });
+    const dshSingle = dshCall(['single', '--cwd', repo, '--tier', 'flash', '--effort', 'low', '-'], 'notice\n', { OPENCODE_API_KEY: 'test-key' });
+    assert.match(dshSingle.stderr, /^\[dsh-dispatch\] single: future\/model-v8\/max$/m);
+    assert.doesNotMatch(dshSingle.stderr, /swarm:/);
+    const dshTasks = JSON.parse(readFileSync(join(dshHome, 'dsh-worker-state.json'), 'utf8')).tasks;
+    const dshSingleTask = dshTasks.find(task => task.id === 'single');
+    assert.equal(dshSingleTask.model, 'future/model-v8');
+    assert.equal(dshSingleTask.overriddenByPrefs, undefined);
+    const singlePatchTexts = patchTexts(lastArgs(dshLog));
+    assert.ok(singlePatchTexts.some(text => text.includes('provider: opencode-go') && text.includes('future/model-v8')), 'OpenCode Go model override must generate a runtime model patch');
+
+    // Desktop auth: the unapplied model is not announced, persisted, or patched.
+    writeDshPrefs(dshHome, { tier: 'pro', model: 'future/model-v8', effort: 'max' });
+    const dshSingleDesktop = dshCall(['single', '--cwd', repo, '--tier', 'flash', '--effort', 'low', '-'], 'desktop\n');
+    assert.match(dshSingleDesktop.stderr, /^\[dsh-dispatch\] single: pro\/max$/m);
+    assert.doesNotMatch(dshSingleDesktop.stderr, /future\/model-v8/);
+    const dshDesktopTask = JSON.parse(readFileSync(join(dshHome, 'dsh-worker-state.json'), 'utf8')).tasks.find(task => task.id === 'single');
+    assert.equal(dshDesktopTask.model, '');
+    assert.equal(dshDesktopTask.overriddenByPrefs, undefined);
+    assert.equal(patchTexts(lastArgs(dshLog)).some(text => text.includes('future/model-v8')), false);
+
+    // Standard DeepSeek API auth (not OpenCode Go): same stripping behavior.
+    writeDshPrefs(dshHome, { tier: 'pro', model: 'future/model-v8', effort: 'max' });
+    const dshSingleDeepSeek = dshCall(['single', '--cwd', repo, '--tier', 'flash', '--effort', 'low', '-'], 'standard api\n', { DEEPSEEK_API_KEY: 'test-key' });
+    assert.match(dshSingleDeepSeek.stderr, /^\[dsh-dispatch\] single: pro\/max$/m);
+    assert.doesNotMatch(dshSingleDeepSeek.stderr, /future\/model-v8/);
+    assert.equal(JSON.parse(readFileSync(join(dshHome, 'dsh-worker-state.json'), 'utf8')).tasks.find(task => task.id === 'single').model, '');
+
+    writeDshPrefs(dshHome, { tier: 'auto', model: '', effort: '' });
+    const dshAuto = dshCall(['single', '--cwd', repo, '--tier', 'flash', '--effort', 'low', '-'], 'auto\n');
+    assert.doesNotMatch(dshAuto.stderr, /\[dsh-dispatch\]/);
+
+    // DSH: swarm add/wake follow the same auth contract, and status renders
+    // the recorded selection rather than live worker-prefs.json.
+    writeDshPrefs(dshHome, { tier: 'pro', model: 'future/model-v8', effort: 'max' });
+    const dshInit = dshCall(['swarm', 'init', '--cwd', repo, '--title', 'Prefs DSH']);
+    const dshSwarm = dshInit.stdout.match(/swarm:\s+(\S+)/i)[1];
+    const dshBoard = dshInit.stdout.match(/Board:\s+(\S+)/i)[1];
+    const dshAdd = dshCall(['swarm', 'add', '--swarm', dshSwarm, '-'], JSON.stringify([
+      { name: 'forced', tier: 'flash', effort: 'low', brief: 'prefs' }
+    ]), { OPENCODE_API_KEY: 'test-key' });
+    assert.match(dshAdd.stderr, /^\[dsh-dispatch\] @forced: future\/model-v8\/max$/m);
+    const dshStatePath = join(dshHome, 'swarms', dshSwarm, 'swarm.json');
+    const dshState = () => JSON.parse(readFileSync(dshStatePath, 'utf8'));
+    assert.equal(dshState().workers.forced.model, 'future/model-v8');
+    assert.equal(dshState().workers.forced.overriddenByPrefs, undefined);
+    assert.ok(patchTexts(lastArgs(dshLog)).some(text => text.includes('provider: opencode-go') && text.includes('future/model-v8')), 'OpenCode Go swarm add must pass the runtime model patch');
+
+    // Wake without OpenCode Go: strip the recorded/inherited model everywhere.
+    writeDshPrefs(dshHome, { tier: 'pro', model: 'future/model-v8', effort: 'max' });
+    const dshWakeDesktop = dshCall(['swarm', 'wake', '--swarm', dshSwarm, '-'], JSON.stringify([{ name: 'forced', tier: 'flash', effort: 'low', message: 'wake' }]));
+    assert.match(dshWakeDesktop.stderr, /^\[dsh-dispatch\] @forced: pro\/max$/m);
+    assert.doesNotMatch(dshWakeDesktop.stderr, /future\/model-v8/);
+    assert.equal(dshState().workers.forced.model, '');
+    assert.equal(dshState().workers.forced.overriddenByPrefs, undefined);
+    assert.equal(patchTexts(lastArgs(dshLog)).some(text => text.includes('future/model-v8')), false);
+    const wakeBoardLine = readFileSync(dshBoard, 'utf8').split('\n').filter(line => line.includes('@forced (')).at(-1);
+    assert.match(wakeBoardLine, /\(pro\/max\): wake/);
+    assert.doesNotMatch(wakeBoardLine, /future\/model-v8/);
+
+    writeDshPrefs(dshHome, { tier: 'flash', model: '', effort: 'low' });
+    const dshStatus = dshCall(['swarm', 'status', '--swarm', dshSwarm]);
+    assert.match(dshStatus.stdout, /@forced \[[^\]]+\] \(pro\/max, /);
+    assert.doesNotMatch(dshStatus.stdout, /future\/model-v8/);
+    assert.doesNotMatch(readFileSync(dshBoard, 'utf8'), /effective=|requested=|overridden_by_prefs|prefs override/);
+    for (const [home, file] of [[codexHome, 'codex-worker-state.json'], [dshHome, 'dsh-worker-state.json']]) {
+      for (const task of JSON.parse(readFileSync(join(home, file), 'utf8')).tasks) assert.equal(task.overriddenByPrefs, undefined);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function testStatusOnlyHook() {
+  console.log('\n=== Testing status-only hook contract ===');
+  for (const path of ['../plugins/dsh-worker/hooks.json', '../plugins/dsh-worker/bin/dsh-prefs-hook.mjs']) {
+    assert.equal(existsSync(new URL(path, import.meta.url)), false, `${path} must remain absent`);
+  }
+  const home = mkdtempSync(join(tmpdir(), 'status-only-hook-'));
+  try {
+    require('../plugins/codex-worker/lib/prefs.cjs').writePrefs(home, { profile: 'terra', model: 'gpt-6.2-sol', reasoningEffort: 'high' });
+    const hook = payload => {
+      const result = run('node', [CODEX_STATUS, '--hook'], { env: { CODEX_HOME: home }, input: JSON.stringify(payload) });
+      assert.equal(result.code, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    for (const lastUserInput of ['plain prompt', '/codex-worker']) {
+      for (const invocationNum of [0, 1]) {
+        assert.deepEqual(hook({ lastUserInput, invocationNum, conversationId: 'status-only-test', artifactDirectoryPath: home }), {});
+      }
+    }
+    const result = hook({ lastUserInput: '/codex-status' });
+    assert.equal(result.terminationBehavior, 'terminate');
+    assert.equal(result.injectSteps.length, 1);
+    assert.deepEqual(Object.keys(result.injectSteps[0]), ['errorMessage']);
+    assert.equal(typeof result.injectSteps[0].errorMessage.userMessage, 'string');
+    assert.deepEqual(readdirSync(home), ['worker-prefs.json']);
+    console.log('  [PASS] no preference hooks or state; explicit status uses errorMessage');
+  } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
 async function testDshSidecarPlanA() {
@@ -2056,6 +2242,8 @@ async function main() {
   await testCrossEngineBoardAndConcurrency();
   await testCodexMissingProfileFallback();
   await testDshPrefsAndOverride();
+  await testPrefsDispatchNoticesAndPersistence();
+  await testStatusOnlyHook();
   await testDshSidecarPlanA();
   await testDshAuthAndCost();
   const { runContractLint } = await import('./contract-lint.mjs');

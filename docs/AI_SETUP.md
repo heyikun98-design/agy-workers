@@ -60,7 +60,7 @@ The static check covers Node.js, Git, macOS Seatbelt where applicable, installed
 
 - Confirm both plugins are enabled, the recommended rules are present, and the static and live results satisfy the requested engine coverage.
 - In an Antigravity conversation opened on this checkout, send `/swarm /codex-worker Use two read-only Codex workers. Have one check that README.md exists and the other check that CHANGELOG.md exists. Return structured YAML receipts.` Inspect the tool trace. Confirm it invoked `codex-dispatch.mjs swarm` and used zero native `swarm` calls or native Swarm helpers. If UI or trace access is unavailable, record the routing check under `checks_not_run`. A CLI smoke pass only covers the dispatcher path.
-- When validating the checkout itself, run `node tests/verify.mjs`, `node tests/scripts.verify.mjs`, and `node tests/contract-lint.mjs`.
+- When validating the checkout itself, run `node tests/verify.mjs` and `node tests/scripts.verify.mjs`.
 - Return a short YAML receipt. Put observed successes in `checks_passed`, attempted failures in `checks_failed`, and skipped checks in `checks_not_run`. Use `PARTIAL` for incomplete acceptance and `BLOCKED` if a prerequisite prevents progress. Include a reason for each pending or failed check.
 
 ```yaml

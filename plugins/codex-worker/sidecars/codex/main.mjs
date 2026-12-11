@@ -3,7 +3,6 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { stripVTControlCharacters } from 'node:util';
 import { getUpdateStatus, dismissUpdateVersion } from '../../lib/update-check.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -14,9 +13,6 @@ const { Logs } = require('../../lib/logs.cjs');
 const prefsApi = require('../../lib/prefs.cjs');
 
 const CODEX_HOME = process.env.CODEX_HOME || join(homedir(), '.codex');
-const SWARMS_DIR = join(CODEX_HOME, 'swarms');
-const CURRENT_SWARM_FILE = join(SWARMS_DIR, 'current.json');
-const clean = (t) => stripVTControlCharacters(String(t ?? '')).replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
 
 function isPidAlive(pid) {
   if (!pid || typeof pid !== 'number') return true;
@@ -239,7 +235,7 @@ async function getStatus(query = {}, options = {}) {
   }).map(a=>({...a,id:a.sessionId || a.title,usage:{totalTokens:a.totalTokens}}));
   const singles=[...ownedTasks.map(t=>({...t,id:t.runKey || t.sessionId || t.id,status:isRunning(t,now)?'running':(t.status==='running'?'fail':t.status)})),...raw];
   singles.sort((a,b)=>timestamp(b.updatedAt || b.finishedAt || b.startedAt)-timestamp(a.updatedAt || a.finishedAt || a.startedAt));
-  const swarmViews=candidates.map(data=>({data, workers:Object.values(data.workers||{}).map(w=>{ const t=timestamp(w.updatedAt || w.startedAt); const running=w.state==='working' && t && now-t<20*60_000 && Number.isInteger(w.pid) && isPidAlive(w.pid); return {id:w.name,title:`@${w.name}`,profile:w.profile,model:w.model,sandbox:w.sandbox,workspace:w.workspace,status:running?'running':(w.state==='working'?'waiting':w.state),usage:w.usage,elapsedSec:w.elapsedSec,startedAt:w.startedAt,finishedAt:w.finishedAt || w.updatedAt}; })}));
+  const swarmViews=candidates.map(data=>({data, workers:Object.values(data.workers||{}).map(w=>{ const t=timestamp(w.updatedAt || w.startedAt); const running=w.state==='working' && t && now-t<20*60_000 && Number.isInteger(w.pid) && isPidAlive(w.pid); return {id:w.name,title:`@${w.name}`,profile:w.profile,model:w.model,reasoningEffort:w.reasoningEffort || '',sandbox:w.sandbox,workspace:w.workspace,status:running?'running':(w.state==='working'?'waiting':w.state),usage:w.usage,elapsedSec:w.elapsedSec,startedAt:w.startedAt,finishedAt:w.finishedAt || w.updatedAt}; })}));
   const liveSwarm=swarmViews[0]?.workers.some(w=>w.status==='running') ? swarmViews[0] : null;
   const liveSingle=singles.filter(t=>t.status==='running');
   let selected=liveSwarm || (!liveSingle.length ? swarmViews[0] : null);

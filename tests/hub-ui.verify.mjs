@@ -390,6 +390,27 @@ assert.match(rows[0], /18% ctx[\s\S]*1\.3k tok[\s\S]*class="timer"[^>]*>1m5s/);
 assert.match(rows[1], /title="in 1\.0k · cache 4\.0k · out 100">5\.1k tok[\s\S]*80% cache[\s\S]*≈¥0\.0032/);
 assert.match(rows[2], /class="name">Reviewer<\/span>[\s\S]*class="activity">Check the graph<\/div>[\s\S]*>3s<[\s\S]*1m ago/);
 
+// Override selections render the recorded effort/model in the pill and its tooltip.
+const prefAgents = {
+  ...status, backends: {
+    codex: { ...status.backends.codex, displayedAgents: [
+      { id: 'effort', title: '@effort', model: 'gpt-6.2-sol', profile: 'luna', reasoningEffort: 'xhigh', status: 'done', startedAt },
+      { id: 'effort-only', title: '@effort-only', profile: 'terra', reasoningEffort: 'max', status: 'done', startedAt }
+    ] },
+    dsh: { ...status.backends.dsh, displayedAgents: [
+      { id: 'model', title: '@dsh-model', tier: 'pro', model: 'future/model-v8', effort: 'max', status: 'done', startedAt }
+    ] }
+  }
+};
+render(prefAgents);
+const prefRows = Object.fromEntries(markup('agents').split(/(?=<div class="agent )/).filter(Boolean)
+  .map(row => [row.match(/data-agent="([^"]+)"/)[1], row]));
+assert.match(prefRows['codex:effort'], /class="pill sol" title="gpt-6\.2-sol \(profile: luna, effort: xhigh\)">gpt-6\.2-sol\/xhigh<\/span>/);
+assert.match(prefRows['codex:effort-only'], /class="pill sol" title="terra \(effort: max\)">terra\/max<\/span>/);
+assert.match(prefRows['dsh:model'], /class="pill pro" title="future\/model-v8\/max \(tier: pro\)">future\/model-v8\/max<\/span>/);
+render(status);
+
+
 assert.equal(elements.boardSec.hidden, false);
 assert.equal(markup('boardCount'), '3');
 assert.match(markup('board'), /Coordinator → @worker/);

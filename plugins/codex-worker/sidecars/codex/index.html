@@ -319,10 +319,13 @@ function renderAgents() {
     const metrics = [a.context != null ? `<span>${esc(a.context)}% ctx</span>` : '', a.usage?.totalTokens != null ? `<span>${esc(fmtTok(a.usage.totalTokens))} tok</span>` : '', elapsed].filter(Boolean);
     const { name, activity, nameTitle } = textOf(a);
     const modelLabel = a.model || a.profile || 'codex';
+    const effort = a.reasoningEffort || '';
+    const modelText = effort ? `${modelLabel}/${effort}` : modelLabel;
     const isSol = a.model ? /(?:^|[-/])sol(?:-|$)/i.test(a.model) : a.profile === 'sol';
     const modelTitle = a.model && a.profile && a.profile !== 'default' && a.profile !== a.model
-      ? `${a.model} (profile: ${a.profile})` : modelLabel;
-    const modelPill = `<span class="pill${isSol ? ' sol' : ''}" title="${esc(modelTitle)}">${esc(modelLabel)}</span>`;
+      ? `${a.model} (profile: ${a.profile}${effort ? `, effort: ${effort}` : ''})`
+      : effort ? `${modelLabel} (effort: ${effort})` : modelLabel;
+    const modelPill = `<span class="pill${isSol ? ' sol' : ''}" title="${esc(modelTitle)}">${esc(modelText)}</span>`;
     return `<div class="agent ${running ? 'running' : ''} ${selectedAgent === a.id ? 'selected' : ''}" role="button" tabindex="0" aria-pressed="${selectedAgent === a.id}" data-agent="${esc(a.id)}"><div class="row"><span class="dot ${dotOf(a)}"></span><span class="name"${nameTitle ? ` title="${esc(nameTitle)}"` : ''}>${esc(name)}</span>${modelPill}${a.workspace ? `<span class="pill" title="${esc(a.workspace)}">${esc(a.workspace)}</span>` : ''}<span class="state-badge status-${statusClass}">${esc(status)}</span></div>${activity ? `<div class="activity">${esc(activity)}</div>` : ''}<div class="meta">${metrics.join('<span class="meta-sep">·</span>')}${!running && (a.finishedAt || a.startedAt) ? `<span class="meta-status">${esc(ago(typeof (a.finishedAt || a.startedAt) === 'number' ? (a.finishedAt || a.startedAt) : Date.parse(a.finishedAt || a.startedAt)))}</span>` : ''}</div></div>`;
   }).join('') : '<div class="empty">当前会话暂无运行记录。</div>';
   queueGraph();

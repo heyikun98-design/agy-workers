@@ -433,8 +433,11 @@ function renderAgents() {
     const cacheHitRate = inputTokens + cacheReadTokens > 0 ? Math.round(cacheReadTokens * 100 / (inputTokens + cacheReadTokens)) : null;
     const { name, activity, nameTitle } = textOf(a);
     const via = currentFlow.find(f => f.id === a.id)?.from;
+    const effort = a.effort || 'high';
+    const modelText = a.model ? `${a.model}/${effort}` : `${a.tier || 'flash'}/${effort}`;
+    const modelTitle = a.model ? `${modelText} (tier: ${a.tier || 'flash'})` : '';
     return `<div class="agent ${running ? 'running' : ''} ${selectedAgent === a.id ? 'selected' : ''}" role="button" tabindex="0" data-agent="${esc(a.id)}" aria-pressed="${selectedAgent === a.id}">
-      <div class="row"><span class="dot ${dotOf(a)}"></span><span class="name"${nameTitle ? ` title="${esc(nameTitle)}"` : ''}>${esc(name)}</span><span class="pill ${a.tier === 'pro' ? 'pro' : ''}">${esc(a.tier || 'flash')}/${esc(a.effort || 'high')}</span>${a.workspace ? `<span class="pill">${esc(a.workspace)}</span>` : ''}${via && via !== 'coordinator' ? `<span class="pill">via @${esc(via)}</span>` : ''}<span class="state-badge ${state}">${state}</span></div>
+      <div class="row"><span class="dot ${dotOf(a)}"></span><span class="name"${nameTitle ? ` title="${esc(nameTitle)}"` : ''}>${esc(name)}</span><span class="pill ${a.tier === 'pro' ? 'pro' : ''}"${modelTitle ? ` title="${esc(modelTitle)}"` : ''}>${esc(modelText)}</span>${a.workspace ? `<span class="pill">${esc(a.workspace)}</span>` : ''}${via && via !== 'coordinator' ? `<span class="pill">via @${esc(via)}</span>` : ''}<span class="state-badge ${state}">${state}</span></div>
       ${activity ? `<div class="activity">${esc(activity)}</div>` : ''}
       <div class="meta"><span title="${esc(tokDetail)}">${fmtTok(total)} tok</span>${cacheReadTokens > 0 ? `<span class="sep">·</span><span>${cacheHitRate}% cache</span>` : ''}${a.costCny > 0 ? `<span class="sep">·</span><span>${fmtCost(a.costCny)}</span>` : ''}${running && a.startedAt ? `<span class="sep">·</span><span data-started="${esc(a.startedAt)}"></span>` : a.elapsedSec != null && a.elapsedSec !== '' ? `<span class="sep">·</span><span>${fmtDuration(a.elapsedSec)}</span>` : ''}<span class="meta-status">${running ? '' : esc(ago(a.finishedAt || a.startedAt))}</span></div>
     </div>`;

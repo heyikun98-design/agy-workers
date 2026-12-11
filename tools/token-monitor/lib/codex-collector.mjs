@@ -252,18 +252,6 @@ function usageObjectFromEvent(event) {
   return null;
 }
 
-function usageTurnKey(event, fallbackIndex) {
-  const payload =
-    event?.payload && typeof event.payload === 'object' ? event.payload : {};
-  return (
-    payload.turn_id ??
-    payload.turnId ??
-    event?.turn_id ??
-    event?.turnId ??
-    `record-${fallbackIndex}`
-  );
-}
-
 function sumUsageRecords(records) {
   const summed = {
     input_tokens: { sum: 0, available: 0, total: 0 },
@@ -386,7 +374,6 @@ function collectFromRollout(file, since, until) {
   let lastTotalUsage = null;
   let lastRateLimits = null;
   const usageByTurn = new Map();
-  let recordIndex = 0;
 
   for (const event of events) {
     if (bounded && !inside(event)) continue;
@@ -419,7 +406,6 @@ function collectFromRollout(file, since, until) {
     const usage = usageObjectFromEvent(event) ?? (bounded && payload.type === 'token_count' ? payload.info?.last_token_usage : null);
     if (usage) {
       usageByTurn.set(JSON.stringify(event), usage);
-      recordIndex += 1;
     }
   }
 

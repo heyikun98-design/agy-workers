@@ -21,6 +21,25 @@ const CURRENT_SWARM_FILE = join(SWARMS_DIR, 'current.json');
 const VALID_TIERS = new Set(['flash', 'pro']);
 const VALID_EFFORTS = new Set(['low', 'high', 'max']);
 
+function formatWorkerSelection(selection = {}) {
+  return `${selection.model || selection.tier || 'flash'}/${selection.effort || 'high'}`;
+}
+
+// resolvePatches() only generates a runtime model patch for OpenCode Go auth.
+// Keep the advertised/persisted selection aligned with that contract.
+function applyEffectiveModelSupport(selection, auth = resolveAuthConfig(DSH_HOME)) {
+  if (auth && auth.mode === 'api' && auth.provider === 'opencode-go') return selection;
+  const { model: _ignored, ...rest } = selection || {};
+  const overriddenByPrefs = { ...(selection?.overriddenByPrefs || {}) };
+  delete overriddenByPrefs.model;
+  return { ...rest, model: '', overriddenByPrefs };
+}
+
+// Announce active sidebar selections once before spawning dsh.
+function emitPrefsOverrideNotice(target, selection) {
+  if (!Object.values(selection.overriddenByPrefs || {}).some(enabled => enabled === true)) return;
+  process.stderr.write(`[dsh-dispatch] ${target}: ${formatWorkerSelection(selection)}\n`);
+}
 
 function findDshBin() {
   if (process.env.DSH_BIN && existsSync(process.env.DSH_BIN)) return process.env.DSH_BIN;
@@ -441,7 +460,6 @@ function writeSwarm(file, data) {
   try { writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8'); renameSync(tmp, file); }
   finally { rmSync(tmp, { force: true }); }
 }
-function saveSwarm(file, data) { withDirLock(`${file}.lock`, () => writeSwarm(file, data)); }
 function saveSwarmWorker(file, name, workerData) {
   withDirLock(`${file}.lock`, () => {
     const latest = JSON.parse(readFileSync(file, 'utf8'));
@@ -594,7 +612,10 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
   // Pre-register workers & post briefs publicly to board before launching
   const prepared = specs.map((s, idx) => {
     const name = String(s.name || s.id || `worker-${idx + 1}`).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-    const { tier, model = '', effort } = resolveWorkerSelection(DSH_HOME, { tier: s.tier || 'flash', model: s.model || '', effort: s.effort || 'high' });
+    const requested = { tier: s.tier || 'flash', model: s.model || '', effort: s.effort || 'high' };
+    const selection = applyEffectiveModelSupport(resolveWorkerSelection(DSH_HOME, requested));
+    const { tier, model = '', effort } = selection;
+    emitPrefsOverrideNotice(`@${name}`, selection);
     const mode = s.mode || (s.workspace === 'share' ? 'workspace-write' : 'read-only');
     const workspace = s.workspace === 'share' && baseIsGit ? 'share' : 'inherit';
     let worktreePath = '';
@@ -607,10 +628,11 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
     }
     const taskCwd = worktreePath || (s.cwd ? resolve(s.cwd) : ctx.data.cwd);
     const brief = String(s.brief || s.prompt || '').trim();
-    postToBoard(ctx.boardFile, 'coordinator', `@${name} (${tier}/${effort}, ${mode}, ${workspace}):\n${brief}`);
+    postToBoard(ctx.boardFile, 'coordinator', `@${name} (${formatWorkerSelection({ tier, model, effort })}, ${mode}, ${workspace}):\n${brief}`);
     ctx.data.workers[name] = {
       name,
       tier,
+      model,
       effort,
       mode,
       workspace,
@@ -840,7 +862,8 @@ function handleSwarmStatus(ctx) {
         wtNote = ` | wt: ${state}, age=${worktreeAge(w.worktreeCreatedAt || w.startedAt)}, mainDrift=${drift}, ahead=${snap.commitsAhead}, untracked=${snap.untrackedFiles.length}`;
       } catch (e) { wtNote = ` | wt: unknown (${e.message})`; }
     }
-    lines.push(`- @${w.name} [${w.state}] (${w.tier}/${w.effort}, ${w.mode}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? `, gate=${formatGateTag(w, snap)}` : ''})`);
+    const wSelection = { tier: w.tier || 'flash', model: w.model || '', effort: w.effort || 'high' };
+    lines.push(`- @${w.name} [${w.state}] (${formatWorkerSelection(wSelection)}, ${w.mode}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? `, gate=${formatGateTag(w, snap)}` : ''})`);
   }
   const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8'));
   lines.push(`\n### Board (recent)\n${boardTail}`);
@@ -884,10 +907,14 @@ async function handleSwarmWake(ctx, opts) {
       if (fresh) w.sessionId = '';
       w.wakeCount = (w.wakeCount || 0) + 1;
       if (w.wakeCount >= 2 && !fresh) console.error(`@${w.name}: consider recording a summary or using --fresh.`);
-      const { tier, model = '', effort } = resolveWorkerSelection(DSH_HOME, { tier: t.tier || w.tier, model: t.model || w.model || '', effort: t.effort || w.effort });
+      const auth = resolveAuthConfig(DSH_HOME);
+      const requested = applyEffectiveModelSupport({ tier: t.tier || w.tier, model: t.model || w.model || '', effort: t.effort || w.effort }, auth);
+      const selection = applyEffectiveModelSupport(resolveWorkerSelection(DSH_HOME, requested), auth);
+      const { tier, model = '', effort } = selection;
+      emitPrefsOverrideNotice(`@${w.name}`, selection);
       const prevUsage = w.usage || {};
       w.tier = tier;
-      if (model) w.model = model;
+      w.model = model;
       w.effort = effort;
       const startWake = () => {
         const latestWorker = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
@@ -916,7 +943,7 @@ async function handleSwarmWake(ctx, opts) {
         withDirLock(landLock, startWake);
       } else startWake();
 
-      postToBoard(ctx.boardFile, 'coordinator', `@${w.name}: ${t.message}`);
+      postToBoard(ctx.boardFile, 'coordinator', `@${w.name} (${formatWorkerSelection({ tier, model, effort })}): ${t.message}`);
       const patches = resolvePatches([], effort, tier, model);
       const prompt = [
         `Coordinator woke @${w.name} (re-read shared board ${ctx.boardFile} on demand ONLY if you need updated cross-member contracts):`,
@@ -1156,7 +1183,9 @@ function parseSingleArgs(argv) {
 }
 
 async function handleSingle(opts) {
-  Object.assign(opts, resolveWorkerSelection(DSH_HOME, { tier: opts.tier, effort: opts.effort }));
+  const requested = { tier: opts.tier, effort: opts.effort };
+  const selection = applyEffectiveModelSupport(resolveWorkerSelection(DSH_HOME, requested));
+  Object.assign(opts, selection);
   const ag = resolveAgContext(opts.conversationId);
   if (opts.resume && !opts.sessionId) {
     let tasks = []; try { tasks = JSON.parse(readFileSync(DSH_STATE_FILE, 'utf8')).tasks || []; } catch {}
@@ -1168,11 +1197,12 @@ async function handleSingle(opts) {
   const prompt = readInput(opts.inputFile).trim();
   if (!prompt) { console.error('Empty task prompt.'); process.exit(1); }
   const patches = resolvePatches(opts.patches, opts.effort, opts.tier, opts.model);
+  emitPrefsOverrideNotice('single', selection);
   const batchId = `single-${Date.now()}`;
   const runKey = `${batchId}-${Math.random().toString(36).slice(2, 6)}`;
   recordTaskState({
     batchId, runKey, id: 'single', title: prompt.split(/\r?\n/, 1)[0].slice(0, 80),
-    mode: opts.permissionMode, tier: opts.tier || 'flash', effort: opts.effort || 'high',
+    mode: opts.permissionMode, tier: opts.tier || 'flash', model: opts.model || '', effort: opts.effort || 'high',
     cwd: opts.cwd, ...ag, pid: process.pid, sessionId: opts.sessionId, status: 'running', startedAt: Date.now()
   });
   const res = await runSingleDsh({
