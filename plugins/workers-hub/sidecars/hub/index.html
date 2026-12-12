@@ -472,6 +472,8 @@ function renderDshStats(data) {
     <div class="metric"><div class="metric-label" title="${esc(cache)}">EST. COST</div><div id="rightValue" class="metric-value" title="${esc(cache)}">${esc(fmtCost(summary.totalCostCny))}</div></div>
   </div>`);
 }
+const openVerification = new Set();
+$('swarmBanner').addEventListener('toggle', event => { const node = event.target; if (!node?.dataset?.verification) return; if (node.open) openVerification.add(node.dataset.verification); else openVerification.delete(node.dataset.verification); }, true);
 function renderSwarm(data) {
   const swarms = backends.flatMap(backend => {
     const status = data[backend];
@@ -480,10 +482,16 @@ function renderSwarm(data) {
     }] : [];
   });
   const active = swarms.filter(swarm => swarm.running);
-  const chosen = active.length > 1 && active[0].id !== active[1].id ? active : (active.length ? active : swarms).slice(0, 1);
+  const candidates = swarms.some(swarm => swarm.verification) ? swarms : active.length ? active : swarms;
+  const chosen = candidates.length > 1 && candidates[0].id === candidates[1].id && !candidates.some(swarm => Object.hasOwn(swarm, 'verification')) ? candidates.slice(0, 1) : candidates;
   $('swarmBanner').hidden = !chosen.length;
   $('swarmBanner').classList.toggle('split', chosen.length > 1);
-  renderMarkup('swarmBanner', chosen.map(swarm => `<div class="swarm-line"><div class="swarm-title">${esc(swarm.title || `${backendNames[swarm.backend]} Swarm`)}</div>${swarm.goal ? `<div class="swarm-goal" title="${esc(swarm.goal)}">${esc(swarm.goal)}</div>` : ''}</div>`).join(''));
+  renderMarkup('swarmBanner', chosen.map(swarm => {
+    const v = swarm.verification;
+    const key = `${swarm.backend}:${swarm.id}`;
+    const details = v ? `<details data-verification="${esc(key)}"${openVerification.has(key) ? ' open' : ''}><summary><span class="verification-state">${esc(v.state)}</span> ${esc(v.headline)}</summary>${(v.items || []).map(item => `<div>${esc(item.checkId)} · ${esc(item.status)} · ${esc(item.source)} · ${esc(item.timestamp || '—')} · ${esc(item.reason || '—')} · ${esc(item.owner || '—')}</div>`).join('')}${(v.nextActions || []).map(action => `<div>${esc(action)}</div>`).join('')}</details>` : '';
+    return `<div class="swarm-line"><div class="swarm-title">${chosen.length > 1 ? `${esc(backendNames[swarm.backend])} · ` : ''}${esc(swarm.title || `${backendNames[swarm.backend]} Swarm`)}</div>${swarm.goal ? `<div class="swarm-goal" title="${esc(swarm.goal)}">${esc(swarm.goal)}</div>` : ''}${details}</div>`;
+  }).join(''));
 }
 
 const agentKey = (a) => `${a.backend}:${a.id}`;
@@ -661,7 +669,8 @@ function renderUpdateBanner(update) {
   }
   const link = safeUpdateUrl(update.releaseUrl);
   const copyAttr = ` data-copy="${esc(update.updateCommand)}"`;
-  const content = `<span>发现新版本 v${esc(version)} <span class="update-current">当前 v${esc(update.currentVersion)}</span></span>`
+  const beta = /^\d+\.\d+\.\d+-[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*$/.test(version) ? '（Beta 可选）' : '';
+  const content = `<span>发现新版本 v${esc(version)}${beta} <span class="update-current">当前 v${esc(update.currentVersion)}</span></span>`
     + (link ? ` <a class="update-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">查看更新</a>` : '')
     + `<button class="copy"${copyAttr} title="Copy command">复制命令</button>`
     + `<button class="update-dismiss" data-dismiss-update="${esc(version)}">忽略</button>`;

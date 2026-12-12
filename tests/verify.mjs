@@ -1833,6 +1833,75 @@ process.exit(result.status ?? 1);
   }
 }
 
+function testSkippedCheckSummaries(gate, dir, pass, secret) {
+  const inline = `${pass}\nchecks_not_run: [集成测试 ${secret}, UI, smoke]`;
+  const { receipt, outcome } = gate.classifyWorkerOutput(inline);
+  const worker = { name: 'demo', workspace: 'inherit', state: 'waiting', receipt, runAttempt: 1 };
+  worker.landEligible = gate.evaluateWorkerCompletion(worker).eligible;
+  assert.equal(outcome, 'pass');
+  assert.equal(worker.landEligible, true);
+  const result = { name: 'demo', receipt, receiptOutcome: outcome, exitCode: 0, outputPath: 'demo.md' };
+  const ctx = { dir, data: { workers: { demo: worker } } };
+  assert.equal(gate.renderSwarmBatch(inline, [result], ctx), inline.replace(secret, 'REDACTED'));
+
+  const skippedLine = checksNotRun => gate.compactWorkerResult(worker, {
+    ...result, receipt: { ...receipt, checksNotRun }
+  }).split('\n').find(line => line.startsWith('checks_not_run:'));
+  const thumbnail = skippedLine(['preview', 'thumbnail']);
+  const replay = skippedLine(['preview', 'replay']);
+  assert.notEqual(thumbnail, replay);
+  assert.equal(thumbnail, 'checks_not_run: 2 | preview; thumbnail');
+  assert.equal(replay, 'checks_not_run: 2 | preview; replay');
+
+  const lead = '🧪'.repeat(97); // 194 UTF-16 code units
+  const overlong = '长'.repeat(201);
+  const truncated = '长'.repeat(199) + '…';
+  for (const [checks, expected] of [
+    [[lead, 'tail'], `${lead}; tail`],
+    [[lead, 'tails'], `${lead} (+1 more)`],
+    [['预览', 'UI', '预览', overlong, 'x'], '预览; UI; 预览 (+2 more)'],
+    [['图'.repeat(190), secret], '图'.repeat(190) + '; REDACTED'],
+    [['preview', '集成\r\n\x07测试'], 'preview; 集成 测试'],
+    [[overlong], truncated],
+    [[overlong, 'UI', 'smoke'], truncated + ' (+2 more)']
+  ]) assert.equal(skippedLine(checks), `checks_not_run: ${checks.length} | ${expected}`);
+
+  // Exercise the renderer with a stored reason that still needs sanitation.
+  const controls = '\r\n\t\x00\x07\x1b\x7f\u0085\u2028\u2029';
+  result.receipt = { ...receipt, checksNotRun: [`集成测试 ${secret}${controls}原因 ${'长'.repeat(9000)}末尾`, 'UI', 'smoke'] };
+  const compact = gate.compactWorkerResult(worker, result);
+  assert.equal(compact.split('\n')[0], 'status: PASS | scope: PASS | gate: eligible');
+  assert.match(compact, /^Output: demo\.md$/m);
+  assert.match(compact, /^checks_not_run: 3 .*集成测试 REDACTED 原因 .*\(\+2 more\)$/m);
+  assert.doesNotMatch(compact, /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]|末尾/);
+  assert.ok(!compact.includes(secret) && compact.length < 1000);
+  const long = 'x'.repeat(8100);
+  assert.equal(gate.renderSwarmBatch(long, [result], ctx), `### @demo\n${compact}`);
+
+  const mixed = gate.classifyWorkerOutput(inline.replace('checks_failed: []', 'checks_failed: [unit]').replace('blockers: []', 'blockers: [offline]'));
+  const other = { ...worker, name: 'other', receipt: { ...mixed.receipt, checksNotRun: ['网络'] } };
+  other.landEligible = gate.evaluateWorkerCompletion(other).eligible;
+  assert.equal(mixed.outcome, 'checks_failed');
+  assert.equal(other.landEligible, false);
+  ctx.data.workers.other = other;
+  const otherResult = { name: 'other', receiptOutcome: mixed.outcome, exitCode: 0, outputError: 'disk full' };
+  const otherCompact = gate.compactWorkerResult(other, otherResult);
+  for (const line of ['Output-Error: disk full', 'checks_failed: unit', 'blockers: offline', 'checks_not_run: 1']) assert.ok(otherCompact.includes(line));
+  const oversized = [{ ...result, outputPath: 'p'.repeat(8000) }, otherResult];
+  const indexed = gate.renderSwarmBatch(long, oversized, ctx);
+  assert.match(indexed, /checks_not_run: 4\b/);
+  assert.ok(indexed.length + 1 <= 8000);
+  const index = readFileSync(indexed.match(/^Batch-Index: (.+)$/m)[1], 'utf8');
+  assert.match(index, /### @demo\n[^#]*checks_not_run: 3 .*集成测试 REDACTED/m);
+  assert.ok(index.includes(`### @other\n${otherCompact}`));
+  assert.ok(!index.includes(secret));
+  const error = gate.renderSwarmBatch(long, oversized, { ...ctx, dir: join(dir, 'swarm.json') });
+  assert.match(error, /checks_not_run: 4\b/);
+  assert.match(error, /^Batch-Index-Error: .*ENOTDIR/m);
+  assert.ok(error.length + 1 <= 8000);
+  assert.doesNotMatch(gate.compactWorkerResult(worker, { ...result, receipt: gate.parseWorkerReceipt(pass + '\nchecks_not_run: []') }), /checks_not_run/);
+}
+
 async function testPhaseTwoOutputs() {
   console.log('\n=== Phase 2 output matrix (both engines) ===');
   for (const [engine, dispatch, homeKey, main] of [['codex', CODEX_DISPATCH, 'CODEX_HOME', CODEX_MAIN], ['dsh', DSH_DISPATCH, 'DSH_HOME', DSH_MAIN]]) {
@@ -1874,6 +1943,7 @@ else process.exit(Number(process.env.P2_EXIT || 0));
       assert.equal(output('one'), pass);
       const long = `Evidence ${secret}\n${'complete evidence 🧪 '.repeat(600)}\n${pass}`;
       const gate = await import(`../plugins/${engine}-worker/bin/receipt-gate.mjs`);
+      testSkippedCheckSummaries(gate, dir, pass, secret);
       const redacted = gate.redactCredentials(pass.replace('[unit]', '[sk-abc123:tail, ab12, abc12]'), ['ab12', 'abc12', 'PASS', 'true', 'null']);
       assert.match(redacted, /checks_passed: \[REDACTED:tail, REDACTED, REDACTED\]/);
       assert.equal(gate.parseWorkerReceipt(redacted).valid, true);
@@ -1902,6 +1972,7 @@ else process.exit(Number(process.env.P2_EXIT || 0));
       const huge = add(hugeNames, long); ok(huge);
       assert.ok(huge.stdout.length <= 8000);
       assert.match(huge.stdout, /Workers: 40 \| waiting: 40 \| blocked: 0 \| failed: 0 \| eligible: 40/);
+      assert.doesNotMatch(huge.stdout, /checks_not_run/);
       const batchPath = huge.stdout.match(/Batch-Index: (.+)/)?.[1];
       assert.ok(batchPath?.startsWith(join(dir, 'outputs', 'batch-')));
       const batch = readFileSync(batchPath, 'utf8');
@@ -2212,7 +2283,7 @@ async function main() {
   }
   console.log('[PASS] node --check passed on all 4 .mjs files');
 
-  for (const suite of ['prune.verify.mjs', 'lock.verify.mjs', 'update-check.verify.mjs']) {
+  for (const suite of ['prune.verify.mjs', 'lock.verify.mjs', 'update-check.verify.mjs', 'verification.verify.mjs', 'verification-demo.verify.mjs', 'verification-counterexamples.verify.mjs', 'verification-cases.verify.mjs']) {
     execFileSync(process.execPath, [fileURLToPath(new URL(suite, import.meta.url))], { stdio: 'inherit' });
   }
 

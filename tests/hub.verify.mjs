@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { publicVerification, render as renderVerification } from '../plugins/codex-worker/lib/swarm-verification.mjs';
 import { getStatus, loadBackend, updatePrefs, dismissUpdate } from '../plugins/workers-hub/sidecars/hub/main.mjs';
 
 const query = { conversationId: 'hub-test', workspaces: JSON.stringify(['/example/workspace']) };
@@ -87,6 +88,15 @@ for (const [name, fixture] of Object.entries({ codex: codexData, dsh: dshData })
     assert.equal(merged.backends[name][field], fixture[field]);
   }
 }
+const unsafeVerification = { state: 'PARTIAL', verifiedCount: 0, requiredTotal: 1, headline: '缺 replay /private/secret', gaps: [], warnings: [], items: [{ checkId: 'replay', reason: '/Users/test/private' }], nextActions: ['查看 file:///tmp/secret'] };
+const pathPost = { fullTime: '2026-12-09 00:00:00', author: 'worker', body: 'Output: /example/result.md' };
+const protectedStatus = await getStatus(query, { codexModule: statusModule({ ...codexData, swarm: { ...codexData.swarm, verification: unsafeVerification }, boardPosts: [pathPost], allBoardPosts: [pathPost] }), dshModule });
+assert.equal(protectedStatus.backends.codex.boardPosts[0].body, pathPost.body);
+assert.equal(protectedStatus.backends.codex.allBoardPosts[0].body, pathPost.body);
+assert.ok(protectedStatus.board.some(post => post.body === pathPost.body));
+assert.ok(protectedStatus.allBoardPosts.some(post => post.body === pathPost.body));
+assert.doesNotMatch(JSON.stringify(protectedStatus.backends.codex.swarm), /\/private\/secret|\/Users\/test|file:\/\/\/tmp/);
+assert.equal(protectedStatus.backends.codex.swarm.verification.state, 'PARTIAL');
 const expectedPosts = posts.toReversed().map(post => ({
   ...post,
   backend: post === sharedPost || post.id % 2 === 0 ? 'codex' : 'dsh'
@@ -108,7 +118,7 @@ try {
   });
   assert.equal(updated.update.available, true);
   assert.equal(updated.update.latestVersion, '9.9.9');
-  assert.equal(updated.update.currentVersion, '0.2.0');
+  assert.equal(updated.update.currentVersion, '0.3.0-beta.1');
   assert.equal(updated.update.releaseUrl, 'https://example.com/releases/9.9.9');
   assert.equal(updated.update.updateCommand, 'git pull && bash scripts/install.sh --copy');
   assert.equal('update' in updated.backends.codex, false);
@@ -275,6 +285,30 @@ try {
   assert.equal(real.coordinator, null);
   assert.deepEqual(real.board, []);
   assert.deepEqual(real.allBoardPosts, []);
+  const contract = { version: 1, goalId: 'shared', checks: [{ id: 'replay', required: true, kind: 'local' }] };
+  const fixture = { swarmId: 'same', engine: 'codex', conversationId: query.conversationId, cwd: tmp, title: 'Goal', goal: 'same', updatedAt: Date.now(), workers: { worker: { name: 'worker', state: 'waiting', workspace: 'inherit', receipt: { checksPassed: ['replay'] }, updatedAt: '2026-01-01T00:00:00.000Z' } }, verification: { contract, evidence: [] } };
+  for (const [home, engine] of [[codexHome, 'codex'], [dshHome, 'dsh']]) {
+    const dir = join(home, 'swarms', 'same'); mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'swarm.json'), JSON.stringify({ ...fixture, engine }));
+    const other = join(home, 'swarms', 'other'); mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'swarm.json'), JSON.stringify({ ...fixture, swarmId: 'other', engine, conversationId: 'other-conversation', rootConversationId: 'other-conversation', updatedAt: Date.now() + 1000, verification: undefined }));
+  }
+  const expected = publicVerification(fixture);
+  assert.equal(expected.gaps[0].reason, 'self_reported_only');
+  assert.equal(expected.items[0].source, 'worker_receipt');
+  assert.ok(renderVerification(fixture).includes(expected.headline));
+  const snapshot = readFileSync(join(codexHome, 'swarms', 'same', 'swarm.json'), 'utf8');
+  const matched = await getStatus(query, realOptions);
+  for (const engine of ['codex', 'dsh']) {
+    assert.equal(matched.backends[engine].swarm.id, 'same');
+    assert.deepEqual(matched.backends[engine].swarm.verification, expected);
+  }
+  await getStatus(query, realOptions);
+  assert.equal(readFileSync(join(codexHome, 'swarms', 'same', 'swarm.json'), 'utf8'), snapshot);
+  const partial = await getStatus(query, { ...realOptions, codexModule: { getStatus: () => new Promise(() => {}) }, timeoutMs: 20 });
+  assert.equal(partial.backends.codex.available, false);
+  assert.deepEqual(partial.backends.dsh.swarm.verification, expected);
+
 } finally {
   os.homedir = originalHomedir;
   syncBuiltinESMExports();

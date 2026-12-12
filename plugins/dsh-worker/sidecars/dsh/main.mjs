@@ -1,8 +1,9 @@
+import { publicVerification } from '../../lib/swarm-verification.mjs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readPrefs, writePrefs, readTierCatalog, resolveAuthConfig, publicAuthProfiles, switchAuthProfile } from '../../lib/prefs.mjs';
 import { getUpdateStatus, dismissUpdateVersion } from '../../lib/update-check.mjs';
@@ -232,7 +233,10 @@ function summarizeBoardBody(body, isCoordinator) {
   return { summary, activitySummary, hasMore: body.length > summary.length + 10 || (body.includes('\n') && body.length > summary.length) };
 }
 
-function readLatestSwarm(swarmsDir, conversationId, appDataDirs) {
+function parseWorkspaces(value) {
+  try { const a = typeof value === 'string' ? JSON.parse(value) : value; return Array.isArray(a) ? a.map(v => { try { return v.startsWith('file:') ? fileURLToPath(v) : v; } catch { return ''; } }).filter(Boolean).map(v => resolve(v)) : []; } catch { return []; }
+}
+function readLatestSwarm(swarmsDir, conversationId, appDataDirs, workspaces = []) {
   try {
     let data, dir;
     if (conversationId) {
@@ -246,6 +250,10 @@ function readLatestSwarm(swarmsDir, conversationId, appDataDirs) {
         } catch {}
       }
       candidates.sort((a, b) => timestamp(b.data.updatedAt) - timestamp(a.data.updatedAt));
+      if (!candidates.length) return null;
+      ({ data, dir } = candidates[0]);
+    } else if (workspaces.length) {
+      const candidates = readdirSync(swarmsDir, { withFileTypes: true }).filter(e => e.isDirectory()).flatMap(e => { try { const candidate = JSON.parse(readFileSync(join(swarmsDir, e.name, 'swarm.json'), 'utf8')); const cwd = candidate.cwd && resolve(candidate.cwd); return cwd && workspaces.some(ws => cwd === ws || cwd.startsWith(`${ws}${sep}`)) ? [{ data: candidate, dir: join(swarmsDir, e.name) }] : []; } catch { return []; } }).sort((a, b) => timestamp(b.data.updatedAt) - timestamp(a.data.updatedAt));
       if (!candidates.length) return null;
       ({ data, dir } = candidates[0]);
     } else {
@@ -371,7 +379,7 @@ export async function getStatus(query = {}, options = {}) {
   const appDataDirs = options.appDataDirs || query.appDataDirs || defaultAppDataDirs();
   const conversationId = String(query.conversationId || '');
   const now = Date.now();
-  const swarmInfo = readLatestSwarm(join(dshHome, 'swarms'), conversationId, appDataDirs);
+  const swarmInfo = readLatestSwarm(join(dshHome, 'swarms'), conversationId, appDataDirs, parseWorkspaces(query.workspaces));
   const singleState = readSingleState(join(dshHome, 'dsh-worker-state.json'));
   const tasks = singleState.tasks.filter(t => !conversationId || t.conversationId === conversationId || t.rootConversationId === conversationId);
   const knownIds = new Set(tasks.map(t => t.sessionId).filter(Boolean));
@@ -407,7 +415,7 @@ export async function getStatus(query = {}, options = {}) {
   const useSwarm = swarmInfo && (swarmRunning || (!runningSingle && (!selectedSingle || swarmUpdated >= singleUpdated)));
 
   if (useSwarm) {
-    swarmMeta = { id: swarmInfo.data.swarmId, title: swarmInfo.data.title, goal: swarmInfo.data.goal };
+    swarmMeta = { id: swarmInfo.data.swarmId, title: swarmInfo.data.title, goal: swarmInfo.data.goal, verification: publicVerification(swarmInfo.data) };
     boardPosts = swarmInfo.boardPosts;
     allBoardPosts = swarmInfo.allBoardPosts;
     const workers = Object.values(swarmInfo.data.workers || {}).map((w) => {

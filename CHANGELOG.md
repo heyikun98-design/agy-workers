@@ -4,6 +4,18 @@ Notable changes to agy-workers are recorded here.
 
 ## [Unreleased]
 
+## [0.3.0-beta.1] - 2026-12-12
+
+0.3.0-beta.1 is an optional Beta test release. Users who prefer stable releases can dismiss the update reminder or remain on 0.2.0 until 0.3.0 ships.
+
+- Show `checks_not_run` counts and bounded details in compact worker and batch receipts.
+- Add pure goal-evidence evaluation and an offline recording demo covering a missing check, re-verification, stale evidence, and a corrupted-frame failure.
+- Add optional Swarm contracts and trusted local or explicitly approved manual verification to both CLIs, with read-only status and evidence tied to the verified subject.
+- Surface goal verification in worker sidecars and the Workers Hub goal row; strengthen counterexample checks and exercise 12 evaluation cases across both engines.
+- Label prerelease update reminders as optional Beta in the Workers Hub, both worker sidecars, and the `update-check` CLI, and align all three plugin manifests at `0.3.0-beta.1`.
+
+## [0.2.0] - 2026-12-11
+
 - Show effective model/effort pills in worker sidecars and Workers Hub; persist Codex `reasoningEffort` and inherit it on swarm wake. Apply saved DSH OpenCode Go model preferences to single/swarm only with matching authentication, clearing the effective model for other auth modes.
 - Emit concise one-line `[codex-dispatch]` / `[dsh-dispatch]` sidebar override notices on stderr without global PreInvocation preference hooks; tighten both worker skills’ user-reply hygiene.
 - Remove unused dispatch, Codex sidecar, and token-collector helpers; shorten bilingual model-selection guidance and remove redundant standalone contract lint from full verification instructions.

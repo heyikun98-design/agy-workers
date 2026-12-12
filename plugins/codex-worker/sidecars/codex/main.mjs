@@ -1,3 +1,4 @@
+import { publicVerification } from '../../lib/swarm-verification.mjs';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -253,7 +254,7 @@ async function getStatus(query = {}, options = {}) {
   });
   const delegationFlow = displayedAgents.filter(a => workerIds.has(a.id)).map(a => ({ id:a.id, name:a.id, from:a.dispatchedBy, status:a.status, task:a.currentTask })).sort((a,b) => Number(b.status === 'running') - Number(a.status === 'running'));
   const runningCount=displayedAgents.filter(a=>a.status==='running').length;
-  return { quota:[['5h','5 小时剩余'],['Week','一周剩余']].filter(([bucket]) => quota[bucket] != null).map(([bucket,title]) => ({bucket,title,...formatRemainingQuota(quota[bucket],now)})), planType:scanResult.planType || '', prefs:prefsApi.readPrefs(home), profiles:prefsApi.readProfileCatalog(home), models:prefsApi.readModelCatalog(home), swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal}:null, coordinator:coordinatorInfo(evidence.coordinatorModel), displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, delegationFlow, boardPosts:info?.boardPosts || [], allBoardPosts:info?.allBoardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString(), ...(update ? { update } : {}) };
+  return { quota:[['5h','5 小时剩余'],['Week','一周剩余']].filter(([bucket]) => quota[bucket] != null).map(([bucket,title]) => ({bucket,title,...formatRemainingQuota(quota[bucket],now)})), planType:scanResult.planType || '', prefs:prefsApi.readPrefs(home), profiles:prefsApi.readProfileCatalog(home), models:prefsApi.readModelCatalog(home), swarm:info ? {id:info.data.swarmId,title:info.data.title,goal:info.data.goal,verification:publicVerification(info.data)}:null, coordinator:coordinatorInfo(evidence.coordinatorModel), displayState:runningCount?'active':displayedAgents.length?'last':'idle', runningCount, displayedAgents, delegationFlow, boardPosts:info?.boardPosts || [], allBoardPosts:info?.allBoardPosts || [], unreadable:Boolean(unreadable),updatedAt:new Date().toISOString(), ...(update ? { update } : {}) };
 }
 function dismissUpdate(body = {}, options = {}) {
   try {

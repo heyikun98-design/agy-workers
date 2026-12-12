@@ -57,6 +57,10 @@ WORKERS
 
 Enable cross-engine collaboration ONLY when the user has explicitly authorized both engines; authorization does not require typing both commands literally, but suggestions in rules alone do NOT constitute switch authorization. Implementation + cold review is an optional pairing, never mandatory, and makes no untested cross-engine ranking claims. `--board` above is for cross-engine collaboration, with both sides passing `init --board "$SHARED_BOARD"` pointing to the same absolute path outside the repo; omit it for single-engine runs. Shared skills may be referenced in an order via `Skill: $<skill-name>`, but NEVER recursively invoke `/codex-worker`, `/dsh-worker`, or `/swarm` dispatchers.
 
+## Optional goal verification
+
+Pass `--contract <file>` to `swarm init` or `swarm run` to enable goal checks; omit it to preserve existing workflows. `swarm status` is read-only. Run `swarm verify --swarm <id> --check <id>` for a declared check; for a manual check add `--approve-manual --verifier <id>`. Local scripts require a contract-pinned `entrySha256` and must be trusted; the checker is not a script sandbox. Verification in a `share` worktree does not replace main-workspace integration verification after `land --apply`. Keep `receiptOutcome` (worker report), `landEligible` (landing gate), and `verification` (goal evidence) separate; inspect `checks_not_run` in compact receipts.
+
 ## Receipts & Acceptance
 
 Keep the structured receipt `<=15` lines; routine tasks return ONLY the compact receipt, separating receipt from raw evidence. When backing key decisions, cite raw file paths/line numbers or full output pointers (`Output: <path>`); downstream consumers read originals directly instead of relying on Coordinator summaries. NEVER mark unexecuted checks as passed:

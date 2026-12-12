@@ -184,7 +184,10 @@ async function main() {
   }
   const result = await getUpdateStatus(pluginRoot, { awaitCheck: true, timeoutMs });
   if (args.includes('--json')) console.log(JSON.stringify(result));
-  else if (result?.available) console.log(`Update: agy-workers v${result.latestVersion} is available (installed v${result.currentVersion}). Run: ${result.updateCommand} (${result.releaseUrl})`);
+  else if (result?.available) {
+    const beta = parseSemver(result.latestVersion)?.prerelease ? ' (beta, optional)' : '';
+    console.log(`Update: agy-workers v${result.latestVersion}${beta} is available (installed v${result.currentVersion}). Run: ${result.updateCommand} (${result.releaseUrl})`);
+  }
 }
 try {
   if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await main();

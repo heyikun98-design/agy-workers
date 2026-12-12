@@ -1,7 +1,7 @@
 {
   "name": "dsh-worker",
   "displayName": "DSH Worker (DeepSeek V4 Flash)",
-  "version": "0.2.0",
+  "version": "0.3.0-beta.1",
   "description": "Dispatch scoped or parallel tasks to local DeepSeek Harness (dsh) running DeepSeek-V4-Flash to save Antigravity tokens.",
   "logo": "assets/logo.svg"
 }

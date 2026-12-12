@@ -73,6 +73,18 @@ Workers Hub is an optional Antigravity panel for the current conversation that f
 
 Across three scenarios at `4f17032` (one run per group), the new Skill passed all checks. In the two completed stream-json scenarios, mean AGY uncached input fell **51.8% vs native**, while one scenario used **88.2% more system tokens**. These are not general performance estimates or established account quota savings. Local concurrency contaminated quota observations; even without it, clean quota attribution is not guaranteed. Cache writes were unavailable, historical runs included nested Seatbelt retries, and a fourth scenario was deferred after a 429. See the [preliminary report](benchmarks/PRELIMINARY_RESULTS.md) for all results and reproduction commands.
 
+## Offline goal verification demo
+
+```sh
+node examples/verification/demo.mjs
+```
+
+No external model key is needed. Three self-reported PASS receipts still leave replay missing at 2/3; one replay check reaches 3/3, replacing the sample invalidates old evidence, and a corrupted frame fails the replay. This is an offline sample, not a claim about real-world latency.
+
+Optional Swarm goal verification starts with `swarm init --contract <file>` (also available on `swarm run`). Use read-only `swarm status` to inspect gaps, `swarm verify --swarm <id> --check <id>` to run a declared check, or add `--approve-manual --verifier <id>` for a manual check. Compact receipts expose `checks_not_run`; Workers Hub shows goal acceptance on the first-screen goal row with expandable details. Worker `receiptOutcome`, landing `landEligible`, and goal `verification` are separate judgments.
+
+The verification framework reads explicitly declared inputs inside the workspace. Local scripts require a predeclared `entrySha256` in the contract; run only trusted scripts, which are not sandboxed by this check. Verification in a `share` worktree does not replace integration verification in the main workspace after `land --apply`. Without `--contract`, existing `single`, `swarm`, and landing Gate workflows remain unchanged.
+
 ## Demo Walkthrough
 
 1. In a project conversation, dispatch `/codex-worker Fix the failing test and run relevant checks.` For parallel work, use `/swarm /codex-worker` with distinct assignments.
@@ -136,8 +148,19 @@ Update checks: the Workers Hub, Codex Worker, and DSH Worker panels (non-blockin
 ## Verification
 
 ```sh
+git diff --check
+cmp plugins/codex-worker/bin/receipt-gate.mjs plugins/dsh-worker/bin/receipt-gate.mjs
+cmp plugins/codex-worker/lib/verification.mjs plugins/dsh-worker/lib/verification.mjs
+cmp plugins/codex-worker/lib/swarm-verification.mjs plugins/dsh-worker/lib/swarm-verification.mjs
+node examples/verification/demo.mjs
+node tests/contract-lint.mjs
 node tests/verify.mjs
+node tests/swarm-verification.verify.mjs
+node tests/cli-args.property.mjs
 node tests/scripts.verify.mjs
+node tests/hub.verify.mjs
+node tests/hub-ui.verify.mjs
+node tests/token-monitor.verify.mjs
 ```
 
 ## Contributing / License

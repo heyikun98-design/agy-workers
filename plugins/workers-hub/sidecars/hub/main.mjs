@@ -1,3 +1,35 @@
+function redactCredentials(value, extraSecrets = []) {
+  let text = String(value ?? '');
+  const secrets = [...extraSecrets.map(value => String(value ?? '').trim()).filter(value => value.length >= 4).map(value => ({ value, minTokenLength: 4 })),
+    ...Object.entries(process.env)
+      .filter(([key]) => /(?:API_?KEY|TOKEN|SECRET|PASSWORD|AUTHORIZATION)$/i.test(key))
+      .map(([, value]) => value.trim()).filter(value => value.length >= 8).map(value => ({ value, minTokenLength: 6 }))];
+  const redactBody = text => {
+    for (const { value: secret, minTokenLength } of secrets.sort((a, b) => b.value.length - a.value.length)) {
+      // Unusual secrets containing syntax are redacted token-by-token to preserve YAML.
+      for (const token of String(secret).match(/[A-Za-z0-9_./+=@%-]+/g) || []) {
+        if (token.length < minTokenLength || /^(?:PASS|PARTIAL|BLOCKED|FAIL|N\/A|true|false|null)$/i.test(token)) continue;
+        const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        text = text.replace(new RegExp(escaped + '(?![ \t]*:)', 'g'), 'REDACTED');
+      }
+    }
+    return text.replace(/\b(?:oc_sk_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+)(?![A-Za-z0-9_-])/g, 'REDACTED')
+      .replace(/\b(Bearer[ \t]+)[A-Za-z0-9._~+\/-]+=*/gi, '$1REDACTED');
+  };
+  return text.split(/(\r?\n)/).map(line => {
+    const key = line.match(/^(\s*[a-z_][\w-]*\s*:)(.*)$/i);
+    return key ? key[1] + redactBody(key[2]) : redactBody(line);
+  }).join('');
+}
+function sanitizePublic(value) {
+  if (typeof value === 'string') return redactCredentials(value).replace(/file:\/\/\/[^\s<>"']+|[A-Za-z]:\\[^\s<>"']+|(?<![\w/])\/(?!\/)[^\s<>"'()]+/g, '[path]');
+  if (Array.isArray(value)) { const out = value.map(sanitizePublic); return out.every((v, i) => v === value[i]) ? value : out; }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value), out = entries.map(([k, v]) => [sanitizePublic(k), sanitizePublic(v)]);
+    return out.every(([k, v], i) => k === entries[i][0] && v === entries[i][1]) ? value : Object.fromEntries(out);
+  }
+  return value;
+}
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -52,7 +84,7 @@ function publicBackendStatus(name, status) {
   const details = name === 'codex'
     ? { quota: status.quota, planType: status.planType, profiles: status.profiles, models: status.models }
     : { summary: status.summary, balance: status.balance, authMode: status.authMode, tiers: status.tiers, ...(status.models !== undefined ? { models: status.models } : {}), ...Object.fromEntries(['authProfile', 'authProfiles', 'authOverride'].filter(key => status[key] !== undefined).map(key => [key, status[key]])) };
-  return { available: true, ...details, prefs, swarm, displayState, runningCount, displayedAgents, delegationFlow, boardPosts, allBoardPosts };
+  return { available: true, ...details, prefs, swarm: swarm && Object.hasOwn(swarm, 'verification') ? { ...swarm, verification: sanitizePublic(swarm.verification) } : swarm, displayState, runningCount, displayedAgents, delegationFlow, boardPosts, allBoardPosts };
 }
 
 function boardTime(post) {

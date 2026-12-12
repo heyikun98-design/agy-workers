@@ -93,10 +93,16 @@ export function runContractLint() {
         : [[['--tier', 'invalid'], /Unsupported tier/i], [['--effort', 'invalid'], /Unsupported effort/i]];
       cases.push([['--unknown-contract-option'], /Unknown option/i]);
       for (const [args, expected] of cases) validateRejection(run(['single', ...args, '-']), expected);
+      const help = run(['swarm', 'verify', '--help']);
+      assert.equal(help.status, 0, help.stderr);
+      assert.match(help.stdout, /--approve-manual/);
+      for (const option of ['--contract', '--check', '--worker', '--supersedes', '--verifier', '--decision']) validateRejection(run(['swarm', 'verify', option]), /value/i);
       const init = run(['swarm', 'init', '--cwd', tmp, '--title', 'contract test']);
       assert.equal(init.status, 0, init.stderr || String(init.error));
       const id = init.stdout.match(/(?:Initialized (?:Codex|DSH) swarm):\s*(\S+)/i)?.[1];
       assert.ok(id, init.stdout);
+      const unknown = run(['swarm', 'verify', '--swarm', id, '--check', 'missing']);
+      assert.equal(unknown.status, 2); assert.match(unknown.stderr, /ERR_UNKNOWN_CHECK/);
       validateRejection(run(['swarm', 'land', '--swarm', id, '--name', 'worker', '--kill']), /--kill requires --apply/);
     }
     assert.equal(existsSync(marker), false, 'External worker must not be invoked');

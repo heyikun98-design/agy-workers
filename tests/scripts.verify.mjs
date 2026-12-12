@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -224,7 +225,9 @@ try {
   writeFileSync(updateCache, JSON.stringify({ checkedAt: Date.now(), latestVersion: '99.0.0', releaseUrl: 'https://example.test/release', source: 'release' }));
   const updateEnv = { ...override, AGY_WORKERS_NO_UPDATE_CHECK: '', AGY_WORKERS_UPDATE_CHECK: '1',
     AGY_WORKERS_CONFIG_DIR: join(root, 'update-config'), AGY_WORKERS_UPDATE_CACHE_FILE: updateCache };
-  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0 is available \(installed v0\.2\.0\)\. Run: git pull && bash scripts\/install\.sh --copy \(https:\/\/example\.test\/release\)/);
+  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0 is available \(installed v0\.3\.0-beta\.1\)\. Run: git pull && bash scripts\/install\.sh --copy \(https:\/\/example\.test\/release\)/);
+  writeFileSync(updateCache, JSON.stringify({ checkedAt: Date.now(), latestVersion: '99.0.0-beta.1', releaseUrl: 'https://example.test/release', source: 'release' }));
+  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0-beta\.1 \(beta, optional\) is available \(installed v0\.3\.0-beta\.1\)\./);
   assert.doesNotMatch(run('doctor', [], 0, { ...updateEnv, AGY_WORKERS_NO_UPDATE_CHECK: '1' }), /INFO Update:/);
   assert.doesNotMatch(run('doctor', ['--no-update-check'], 0, updateEnv), /INFO Update:/);
   writeFileSync(join(override.AGY_PLUGINS_DIR, 'dsh-worker', 'plugin.json'), 'modified');
@@ -262,6 +265,57 @@ try {
   for (const name of pluginNames) {
     assert.equal(lstatSync(join(runtimePlugins, name)).isDirectory(), true);
     assertNoSymlinks(join(runtimePlugins, name));
+  }
+
+  // Run a locally authored contract through copied plugins with no repository fixtures.
+  const contractWorkspace = join(root, 'contract workspace');
+  mkdirSync(contractWorkspace);
+  const checker = join(contractWorkspace, 'checker.mjs');
+  writeFileSync(checker, "import { readFileSync } from 'node:fs'; if (readFileSync('input.txt', 'utf8') !== 'expected') process.exit(1);\n");
+  writeFileSync(join(contractWorkspace, 'input.txt'), 'expected');
+  const contractPath = join(contractWorkspace, 'contract.json');
+  writeFileSync(contractPath, JSON.stringify({ version: 1, goalId: 'copy-install', inputs: ['input.txt'], checks: [{
+    id: 'check', kind: 'local', required: true, checkerId: 'copy-test',
+    runner: { type: 'node_script', entry: 'checker.mjs', entrySha256: createHash('sha256').update(readFileSync(checker)).digest('hex'), args: [], expectExitCode: 0 },
+  }] }));
+  function verifyCopiedPlugin(pluginDir, engine, isolatedHome, conversation) {
+    const engineEnv = { ...env, ...runtimeEnv, HOME: isolatedHome, CODEX_HOME: join(isolatedHome, '.codex'), DSH_HOME: join(isolatedHome, '.dsh'), CODEX_SWARM_ROOT: join(isolatedHome, '.codex', 'swarms'), DSH_SWARM_ROOT: join(isolatedHome, '.dsh', 'swarms'), ANTIGRAVITY_CONVERSATION_ID: '', ANTIGRAVITY_PROJECT_ID: '', ANTIGRAVITY_SOURCE_METADATA: '{}' };
+    const dispatch = join(pluginDir, 'bin', `${engine}-dispatch.mjs`);
+    const command = (...args) => {
+      const result = spawnSync(process.execPath, [dispatch, 'swarm', ...args], { cwd: contractWorkspace, env: engineEnv, encoding: 'utf8', timeout: 15000 });
+      assert.equal(result.status, 0, `${engine} ${args.join(' ')}: ${result.stdout}${result.stderr}`);
+      return result.stdout;
+    };
+    command('init', '--cwd', contractWorkspace, '--swarm', 'copy-test', '--conversation', conversation, '--contract', contractPath);
+    command('verify', '--swarm', 'copy-test', '--check', 'check');
+    assert.match(command('status', '--swarm', 'copy-test'), /State: VERIFIED \(1\/1\)/);
+  }
+  for (const engine of ['codex', 'dsh']) {
+    const isolatedHome = join(root, `single-${engine}-home`);
+    const isolatedPlugins = join(isolatedHome, '.gemini', 'config', 'plugins');
+    mkdirSync(isolatedPlugins, { recursive: true });
+    const pluginDir = join(isolatedPlugins, `${engine}-worker`);
+    cpSync(join(repo, 'plugins', `${engine}-worker`), pluginDir, { recursive: true });
+    assert.deepEqual(readdirSync(isolatedPlugins), [`${engine}-worker`]);
+    assertNoSymlinks(pluginDir);
+    verifyCopiedPlugin(pluginDir, engine, isolatedHome, `single-${engine}`);
+  }
+  for (const engine of ['codex', 'dsh']) verifyCopiedPlugin(join(runtimePlugins, `${engine}-worker`), engine, runtimeHome, 'copied-hub');
+  const copiedHubEntry = pathToFileURL(join(runtimePlugins, 'workers-hub', 'sidecars', 'hub', 'main.mjs')).href;
+  const copiedHubScript = `
+const { getStatus } = await import(${JSON.stringify(copiedHubEntry)});
+const status = await getStatus({ conversationId: 'copied-hub' }, {
+  codex: { codexHome: ${JSON.stringify(join(runtimeHome, '.codex'))}, appDataDirs: [] },
+  dsh: { dshHome: ${JSON.stringify(join(runtimeHome, '.dsh'))}, appDataDirs: [], apiKey: null }, timeoutMs: 5000,
+});
+console.log(JSON.stringify(status.backends));`;
+  const copiedHub = spawnSync(process.execPath, ['--input-type=module', '-e', copiedHubScript], { cwd: runtimeCwd, env: { ...runtimeWorkerEnv, CODEX_HOME: join(runtimeHome, '.codex'), DSH_HOME: join(runtimeHome, '.dsh') }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(copiedHub.status, 0, `${copiedHub.stdout}${copiedHub.stderr}`);
+  const copiedBackends = JSON.parse(copiedHub.stdout);
+  for (const engine of ['codex', 'dsh']) {
+    assert.equal(copiedBackends[engine].available, true);
+    assert.equal(copiedBackends[engine].swarm.verification.state, 'VERIFIED');
+    assert.equal(copiedBackends[engine].swarm.verification.verifiedCount, 1);
   }
 
   // Copied dispatchers must print help without the source checkout on disk.

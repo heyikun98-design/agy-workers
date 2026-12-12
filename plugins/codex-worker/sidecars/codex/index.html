@@ -408,7 +408,8 @@ function renderUpdate(update) {
   const command = String(update.updateCommand || '');
   const release = String(update.releaseUrl || '');
   const releaseUrl = /^https:\/\/[^\s"']+$/.test(release) ? release : '';
-  banner.innerHTML = `<span class="update-text">发现新版本 v${esc(version)}<span class="update-current">当前 v${esc(update.currentVersion)}</span></span><span class="update-actions"><button class="copy" data-copy="${esc(command)}" title="Copy command">复制命令</button>${releaseUrl ? `<a class="update-link" href="${esc(releaseUrl)}" target="_blank" rel="noopener noreferrer">查看更新</a>` : ''}<button class="update-dismiss" data-update-dismiss="${esc(version)}" aria-label="忽略此版本更新">忽略</button></span>`;
+  const beta = /^\d+\.\d+\.\d+-[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*$/.test(version) ? '（Beta 可选）' : '';
+  banner.innerHTML = `<span class="update-text">发现新版本 v${esc(version)}${beta}<span class="update-current">当前 v${esc(update.currentVersion)}</span></span><span class="update-actions"><button class="copy" data-copy="${esc(command)}" title="Copy command">复制命令</button>${releaseUrl ? `<a class="update-link" href="${esc(releaseUrl)}" target="_blank" rel="noopener noreferrer">查看更新</a>` : ''}<button class="update-dismiss" data-update-dismiss="${esc(version)}" aria-label="忽略此版本更新">忽略</button></span>`;
   banner.hidden = false;
 }
 $('updateBanner').addEventListener('click', async (event) => {

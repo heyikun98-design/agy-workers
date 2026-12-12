@@ -123,7 +123,8 @@ check_updates() {
 try {
   const result = JSON.parse(process.argv[2]);
   if (result?.available === true) {
-    console.log(`INFO Update: agy-workers v${result.latestVersion} is available (installed v${result.currentVersion}). Run: ${result.updateCommand} (${result.releaseUrl})`);
+    const beta = /^\d+\.\d+\.\d+-[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*$/.test(String(result.latestVersion)) ? ' (beta, optional)' : '';
+    console.log(`INFO Update: agy-workers v${result.latestVersion}${beta} is available (installed v${result.currentVersion}). Run: ${result.updateCommand} (${result.releaseUrl})`);
   }
 } catch { /* No reminder on missing or invalid output. */ }
 NODE

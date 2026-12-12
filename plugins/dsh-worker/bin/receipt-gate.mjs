@@ -139,7 +139,8 @@ export function redactCredentials(value, extraSecrets = []) {
     return key ? key[1] + redactBody(key[2]) : redactBody(line);
   }).join('');
 }
-const compactLine = (value, limit = 240) => redactCredentials(value).replace(/[\r\n\t]+/g, ' ').slice(0, limit);
+const cleanLine = value => redactCredentials(String(value ?? '').replace(/[\p{Cc}\u2028\u2029]+/gu, ' '));
+const compactLine = (value, limit = 240) => cleanLine(value).slice(0, limit);
 export function outputReference(result) {
   return result.outputPath ? `Output: ${result.outputPath}` : `Output-Error: ${compactLine(result.outputError || 'output unavailable')}`;
 }
@@ -161,6 +162,22 @@ export function persistWorkerOutput(dir, worker, result) {
   if (result.outputError) worker.outputError = result.outputError;
   worker.updatedAt = Date.now();
 }
+function formatSkippedChecks(checks) {
+  const limit = 200;
+  let content = cleanLine(checks[0]);
+  let shown = 1;
+  if (content.length > limit) {
+    content = content.slice(0, limit - 1) + '…';
+  } else {
+    for (; shown < checks.length; shown++) {
+      const next = '; ' + cleanLine(checks[shown]);
+      if (content.length + next.length > limit) break;
+      content += next;
+    }
+  }
+  const more = shown < checks.length ? ` (+${checks.length - shown} more)` : '';
+  return `checks_not_run: ${checks.length} | ${content}${more}`;
+}
 export function compactWorkerResult(worker, result, diffSummary = '') {
   const receipt = result.receipt || worker?.receipt;
   const title = `status: ${result.blocked ? `BLOCKED(${result.exitCode})` : result.exitCode ? `FAIL(${result.exitCode})` : receipt?.status || 'MISSING'} | scope: ${receipt?.scopeCompliance || 'N/A'} | gate: ${formatGateTag(worker)}`;
@@ -168,6 +185,8 @@ export function compactWorkerResult(worker, result, diffSummary = '') {
   lines.push(`receipt: ${compactLine(result.receiptOutcome || 'missing', 40)} | state: ${compactLine(worker?.state || 'failed', 30)}`);
   if (receipt?.blockers?.length) lines.push(`blockers: ${compactLine(receipt.blockers.join('; '), 200)}`);
   if (receipt?.checksFailed?.length) lines.push(`checks_failed: ${compactLine(receipt.checksFailed.join('; '), 200)}`);
+  const skipped = receipt?.checksNotRun;
+  if (skipped?.length) lines.push(formatSkippedChecks(skipped));
   if (diffSummary) lines.push(`diffstat: ${compactLine(diffSummary, 200)}`);
   if (result.exitCode && result.stderrTail) lines.push(`stderr: ${compactLine(result.stderrTail, 200)}`);
   return lines.join('\n');
@@ -186,7 +205,12 @@ export function renderSwarmBatch(inline, results, ctx, prefix = '') {
   const blocked = results.filter(r => r.blocked).length;
   const failed = results.length - waiting - blocked;
   const eligible = results.filter(r => formatGateTag(ctx.data.workers[r.name]) === 'eligible').length;
-  const summary = `Workers: ${results.length} | waiting: ${waiting} | blocked: ${blocked} | failed: ${failed} | eligible: ${eligible}`;
+  const skipped = results.reduce((count, r) => {
+    const receipt = r.receipt || ctx.data.workers[r.name]?.receipt;
+    return count + (receipt?.checksNotRun?.length || 0);
+  }, 0);
+  let summary = `Workers: ${results.length} | waiting: ${waiting} | blocked: ${blocked} | failed: ${failed} | eligible: ${eligible}`;
+  if (skipped) summary += ` | checks_not_run: ${skipped}`;
   try {
     const dir = resolve(ctx.dir, 'outputs');
     mkdirSync(dir, { recursive: true });

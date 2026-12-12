@@ -177,6 +177,25 @@ try {
   assert.equal((await getUpdateStatus(pluginRoot, { ...opts, awaitCheck: true, fetchImpl: counted })).latestVersion, '2.0.0');
   assert.equal(await getUpdateStatus(pluginRoot, { ...opts, cacheFile: pluginRoot, awaitCheck: true, fetchImpl: counted }), null);
 
+  // A newer prerelease is offered as an optional beta; dismissal stays scoped to that exact version.
+  writeFileSync(join(pluginRoot, 'plugin.json'), JSON.stringify({ name: 'codex-worker', version: '0.2.0' }));
+  const betaNow = Date.now();
+  write({ checkedAt: betaNow, latestVersion: '0.3.0-beta.1', releaseUrl: 'https://example.test/release' });
+  result = await getUpdateStatus(pluginRoot, { ...opts, now: betaNow, fetchImpl: offline });
+  assert.equal(result.available, true);
+  assert.equal(result.currentVersion, '0.2.0');
+  assert.equal(result.latestVersion, '0.3.0-beta.1');
+  assert.deepEqual(dismissUpdateVersion('0.3.0-beta.1', opts), { ok: true, dismissedVersion: '0.3.0-beta.1' });
+  assert.equal(await getUpdateStatus(pluginRoot, { ...opts, now: betaNow, fetchImpl: offline }), null);
+  write({ ...read(), latestVersion: '0.3.0-beta.2' });
+  result = await getUpdateStatus(pluginRoot, { ...opts, now: betaNow, fetchImpl: offline });
+  assert.equal(result.available, true);
+  assert.equal(result.latestVersion, '0.3.0-beta.2');
+  write({ ...read(), latestVersion: '0.3.0' });
+  result = await getUpdateStatus(pluginRoot, { ...opts, now: betaNow, fetchImpl: offline });
+  assert.equal(result.available, true);
+  assert.equal(result.latestVersion, '0.3.0');
+
   const entry = fileURLToPath(new URL('../plugins/codex-worker/lib/update-check.mjs', import.meta.url));
   for (const name of ['dsh-worker', 'workers-hub']) assert.deepEqual(readFileSync(entry), readFileSync(new URL(`../plugins/${name}/lib/update-check.mjs`, import.meta.url)));
   write({ checkedAt: Date.now(), latestVersion: '2.0.0', releaseUrl: 'https://example.test/release' });
@@ -188,6 +207,9 @@ try {
   };
   assert.equal(JSON.parse(cli(['--json'])).latestVersion, '2.0.0');
   assert.match(cli(), /Update: agy-workers v2\.0\.0/);
+  writeFileSync(join(pluginRoot, 'plugin.json'), JSON.stringify({ name: 'codex-worker', version: '0.2.0' }));
+  write({ checkedAt: Date.now(), latestVersion: '0.3.0-beta.1', releaseUrl: 'https://example.test/release' });
+  assert.match(cli(), /Update: agy-workers v0\.3\.0-beta\.1 \(beta, optional\) is available \(installed v0\.2\.0\)/);
   assert.equal(cli([], { AGY_WORKERS_NO_UPDATE_CHECK: '1' }), '');
   assert.equal(cli(['--json'], { AGY_WORKERS_NO_UPDATE_CHECK: '1' }).trim(), 'null');
   write({});

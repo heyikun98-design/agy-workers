@@ -1,0 +1,9 @@
+{
+  "frameCount": 3,
+  "fields": {"frameIndex": "integer", "timestampMs": "integer", "encoding": "string", "payloadBase64": "string"},
+  "encoding": "utf8",
+  "firstFrameIndex": 0,
+  "firstTimestampMs": 1000,
+  "timestampStepMs": 40,
+  "decodedFrames": ["frame-0", "frame-1", "frame-2"]
+}

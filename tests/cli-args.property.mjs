@@ -12,8 +12,8 @@ assert.match(rawSeed, /^-?\d+$/, 'SEED must be an integer');
 let state = Number(BigInt(rawSeed) & 0xffffffffn) || 0x9e3779b9;
 console.log(`SEED=${rawSeed}`);
 function random(n) { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) % n; }
-const actions = 'init add run wake post status land kill prune'.split(' ');
-const commonSwarm = '--cwd --swarm --conversation --title --goal --name --author --message -m --concurrency -c --timeout --max-chars --board --expected-patch-sha256 --max-age-hours'.split(' ');
+const actions = 'init add run wake post status verify land kill prune'.split(' ');
+const commonSwarm = '--cwd --swarm --conversation --title --goal --name --author --message -m --concurrency -c --timeout --max-chars --board --expected-patch-sha256 --max-age-hours --contract --check --worker --supersedes --verifier --decision'.split(' ');
 const values = {
   codex: { single: '--model --profile --reasoning-effort --effort --sandbox --cwd --conversation --session-id --timeout --max-chars'.split(' '), swarm: [...commonSwarm, '--model', '--reasoning-effort', '--effort'] },
   dsh: { single: '--cwd --mode --permission-mode --tier --model-tier --effort --reasoning-effort --session-id --conversation --timeout --max-chars --patch --add-dir'.split(' '), swarm: commonSwarm },
@@ -43,6 +43,7 @@ for (const s of scripts) {
   for (const mode of ['single', 'swarm']) for (const option of values[s.engine][mode]) {
     add(s, 'P3', mode === 'single' ? ['single', option] : ['swarm', 'run', option], 'missing');
   }
+  for (const option of ['--contract', '--check', '--worker', '--supersedes', '--verifier', '--decision']) add(s, 'P3', ['swarm', 'run', option, '--cwd', '.'], 'missing');
   add(s, 'P4', [], 'unknown-command');
   add(s, 'P4', ['swarm'], 'unknown-command');
   add(s, 'P5', ['swarm', 'prune', '--max-age-hours', '-1'], 'dash-value');

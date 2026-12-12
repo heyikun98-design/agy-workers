@@ -73,6 +73,18 @@ Workers Hub 是 Antigravity 的可选融合面板，以与 Codex Worker、DSH Wo
 
 在 `4f17032` 的三个场景中（每组各运行一次），新 Skill 均通过验收。两个已完成的 stream-json 场景中，AGY 未缓存输入平均比原生方案**减少 51.8%**，但其中一个场景的全系统 Token **增加 88.2%**。结果不能作为普遍性能估计，也未确立真实账号额度节省比例。本地并发污染了额度观察；即使没有本地并发，也不能保证额度归因干净。缓存写入数据不可用，历史跑次包含嵌套 Seatbelt 重试，第四个场景因 429 延后。完整结果与复现命令见[初步报告](benchmarks/PRELIMINARY_RESULTS.md)。
 
+## 离线目标验收演示
+
+```sh
+node examples/verification/demo.mjs
+```
+
+无需配置外部模型密钥。三份自报 PASS 回执仍有缺口、仅达 2/3；补跑一次 replay 达到 3/3，替换样本使旧证据失效，破坏帧则令 replay 实测失败。这是离线样本，不代表实机延迟。
+
+Swarm 可选目标验收以 `swarm init --contract <file>` 开始（`swarm run` 也支持）。用只读 `swarm status` 查看缺口，使用 `swarm verify --swarm <id> --check <id>` 运行声明的检查；人工检查加上 `--approve-manual --verifier <id>`。紧凑回执显示 `checks_not_run`；Workers Hub 在首屏目标行展示验收状态并可展开明细。Worker 的 `receiptOutcome`、落地的 `landEligible` 与目标的 `verification` 各自独立判定。
+
+验收框架只读取工作区内显式声明的输入；运行本地脚本须在合同中预置 `entrySha256`。只运行可信脚本，此检查不为脚本提供沙箱。`share` worktree 的验收不能替代 `land --apply` 后主工作区的集成复验。不传 `--contract` 时，原有 `single`、`swarm` 和落地 Gate 工作流保持不变。
+
 ## Demo 演示流程
 
 1. 在项目对话中派工：`/codex-worker 修复失败的测试并运行相关检查。` 并行任务可用 `/swarm /codex-worker` 分配互不重叠的工作。
@@ -136,8 +148,19 @@ Swarm 状态和留言板默认保存在 `~/.codex/swarms/` 和 `~/.dsh/swarms/`�
 ## 验证
 
 ```sh
+git diff --check
+cmp plugins/codex-worker/bin/receipt-gate.mjs plugins/dsh-worker/bin/receipt-gate.mjs
+cmp plugins/codex-worker/lib/verification.mjs plugins/dsh-worker/lib/verification.mjs
+cmp plugins/codex-worker/lib/swarm-verification.mjs plugins/dsh-worker/lib/swarm-verification.mjs
+node examples/verification/demo.mjs
+node tests/contract-lint.mjs
 node tests/verify.mjs
+node tests/swarm-verification.verify.mjs
+node tests/cli-args.property.mjs
 node tests/scripts.verify.mjs
+node tests/hub.verify.mjs
+node tests/hub-ui.verify.mjs
+node tests/token-monitor.verify.mjs
 ```
 
 ## 参与贡献 / 许可证

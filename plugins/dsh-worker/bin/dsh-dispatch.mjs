@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, lstatSync, readdirS
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { withDirLock } from '../lib/dir-lock.mjs';
+import { readContract, validatePaths as validateVerificationPaths, render as renderVerification, verify as verifyCheck, bump as bumpVerification, summary as summarizeVerification } from '../lib/swarm-verification.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkerSelection, resolveAuthConfig } from '../lib/prefs.mjs';
@@ -438,7 +439,7 @@ function loadCurrentSwarm(explicitId = '', explicitConvId = '', cwd = process.cw
     if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) return null;
     try { const dir = getSwarmDir(id), file = join(dir, 'swarm.json'); const data = JSON.parse(readFileSync(file, 'utf8')); return { dir, file, data, boardFile: data.boardFile || join(dir, 'board.md') }; } catch { return null; }
   };
-  if (explicitId) { const found = read(explicitId); if (!found) throw new Error(`Swarm "${explicitId}" not found.`); return found; }
+  if (explicitId) { const found = read(explicitId); if (!found) throw new Error(`Swarm "${explicitId}" not found.`); if (explicitConvId && (found.data.conversationId || found.data.rootConversationId) && ![found.data.conversationId, found.data.rootConversationId].includes(explicitConvId)) throw new Error('Swarm belongs to another conversation.'); return found; }
   if (conv) {
     let indexed;
     try { indexed = read(JSON.parse(readFileSync(join(SWARMS_DIR, 'by-conversation', `${encodeURIComponent(conv)}.json`), 'utf8')).swarmId); } catch {}
@@ -464,7 +465,11 @@ function saveSwarmWorker(file, name, workerData) {
   withDirLock(`${file}.lock`, () => {
     const latest = JSON.parse(readFileSync(file, 'utf8'));
     latest.workers = latest.workers || {};
+    if (workerData.__replaceExecution && (latest.workers[name]?.executionId || null) !== workerData.__expectedExecution) throw new Error('Worker changed during dispatch.');
+    if (workerData.executionId && latest.workers[name]?.executionId && workerData.executionId !== latest.workers[name].executionId && !workerData.__replaceExecution) return;
+    if (workerData.__replaceExecution) { workerData = { ...workerData }; delete workerData.__replaceExecution; delete workerData.__expectedExecution; }
     latest.workers[name] = { ...(latest.workers[name] || {}), ...workerData };
+    summarizeVerification(latest);
     writeSwarm(file, latest);
   });
 }
@@ -539,7 +544,7 @@ function readInput(inputFile) {
 }
 
 const SINGLE_VALUE_OPTIONS = new Set(['--cwd', '--mode', '--permission-mode', '--tier', '--model-tier', '--effort', '--reasoning-effort', '--session-id', '--conversation', '--timeout', '--max-chars', '--patch', '--add-dir']);
-const SWARM_VALUE_OPTIONS = new Set(['--cwd', '--swarm', '--conversation', '--title', '--goal', '--name', '--author', '--message', '-m', '--concurrency', '-c', '--timeout', '--max-chars', '--board', '--expected-patch-sha256', '--max-age-hours']);
+const SWARM_VALUE_OPTIONS = new Set(['--cwd', '--swarm', '--conversation', '--title', '--goal', '--name', '--author', '--message', '-m', '--concurrency', '-c', '--timeout', '--max-chars', '--board', '--expected-patch-sha256', '--max-age-hours', '--contract', '--check', '--worker', '--supersedes', '--verifier', '--decision']);
 
 function hasOptionHelp(args, valueOptions) {
   for (let i = 0; i < args.length; i++) {
@@ -571,6 +576,8 @@ function parseSwarmSpecs(opts) {
 }
 
 function initSwarm(opts) {
+  const verification = opts.contract ? readContract(opts.contract) : null;
+  if (verification) validateVerificationPaths(opts.cwd, verification.contract);
   mkdirSync(SWARMS_DIR, { recursive: true });
   const swarmId = opts.swarmId || `dsh-swarm-${Date.now()}`;
   if (!/^[a-zA-Z0-9_-]+$/.test(swarmId)) throw new Error('Invalid swarm ID.');
@@ -580,6 +587,7 @@ function initSwarm(opts) {
   mkdirSync(join(dir, 'patches'), { recursive: true });
   const swarm = {
     swarmId,
+    ...(verification ? { verification } : {}),
     ...resolveAgContext(opts.conversationId),
     engine: 'dsh',
     title: opts.title,
@@ -590,6 +598,7 @@ function initSwarm(opts) {
     workers: {},
     ...(opts.board ? { boardFile: opts.board } : {})
   };
+  summarizeVerification(swarm);
   writeFileSync(join(dir, 'swarm.json'), JSON.stringify(swarm, null, 2), 'utf8');
   const boardFile = opts.board || join(dir, 'board.md');
   mkdirSync(dirname(boardFile), { recursive: true });
@@ -602,6 +611,14 @@ function initSwarm(opts) {
   return { swarmId, boardFile };
 }
 
+function advanceVerification(ctx) {
+  if (!ctx.data.verification) return;
+  withDirLock(`${ctx.file}.lock`, () => {
+    const data = JSON.parse(readFileSync(ctx.file, 'utf8'));
+    bumpVerification(data); writeSwarm(ctx.file, data); ctx.data = data;
+  });
+}
+
 async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
   const specs = preParsedSpecs || parseSwarmSpecs(opts);
   const dshBin = findDshBin();
@@ -610,6 +627,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
   let cursor = 0;
 
   // Pre-register workers & post briefs publicly to board before launching
+  const previousExecutions = Object.fromEntries(Object.entries(ctx.data.workers || {}).map(([name, w]) => [name, w.executionId || null]));
   const prepared = specs.map((s, idx) => {
     const name = String(s.name || s.id || `worker-${idx + 1}`).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
     const requested = { tier: s.tier || 'flash', model: s.model || '', effort: s.effort || 'high' };
@@ -622,6 +640,14 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
     const baseSha = workspace === 'share' ? gitText(ctx.data.cwd, ['rev-parse', 'HEAD']) : null;
     if (workspace === 'share') {
       worktreePath = join(ctx.dir, 'worktrees', name);
+      if (existsSync(worktreePath)) {
+        const previous = ctx.data.workers[name];
+        if (!previous?.baseSha) throw new Error('Existing worktree has no recorded baseline.');
+        if (previous.state === 'working') throw new Error('Existing worktree has an active worker.');
+        const old = buildWorktreeSnapshot(worktreePath, previous.baseSha, { maxUntrackedBytes: Infinity });
+        if (!old.isEmpty || old.commitsAhead) throw new Error('Existing worktree contains unlanded changes.');
+        execFileSync('git', ['worktree', 'remove', worktreePath], { cwd: ctx.data.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+      }
       if (!existsSync(worktreePath)) {
         execFileSync('git', ['worktree', 'add', '--detach', worktreePath, 'HEAD'], { cwd: ctx.data.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
       }
@@ -651,7 +677,10 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
     };
     return { name, tier, model, effort, mode, workspace, taskCwd, brief, addDirs: s.addDirs || [], timeout: s.timeout || opts.timeout, maxChars: s.maxChars || opts.maxChars };
   });
-  for (const p of prepared) saveSwarmWorker(ctx.file, p.name, ctx.data.workers[p.name]);
+  const newWorkers = Object.fromEntries(prepared.map(p => [p.name, ctx.data.workers[p.name]]));
+  advanceVerification(ctx);
+  Object.assign(ctx.data.workers, newWorkers);
+  for (const p of prepared) saveSwarmWorker(ctx.file, p.name, { ...ctx.data.workers[p.name], __replaceExecution: true, __expectedExecution: previousExecutions[p.name] || null });
 
   async function runWorker() {
     while (true) {
@@ -770,10 +799,18 @@ function parseSwarmOptions(argv, action) {
 
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
+    if (['--contract', '--check', '--worker', '--supersedes', '--verifier', '--decision'].includes(a) && (!argv[i + 1] || argv[i + 1].startsWith('-'))) throw new Error(`${a} requires a value.`);
     if (SWARM_VALUE_OPTIONS.has(a)) requireOptionValue(argv, i);
     if (a === '--model' || a.startsWith('--model=')) throw new Error('DSH has no direct --model support; see the dsh-worker skill for patch limitations.');
     if (a === '--cwd') opts.cwd = resolve(argv[++i]);
     else if (a === '--swarm') opts.swarmId = argv[++i];
+    else if (a === '--contract') opts.contract = argv[++i];
+    else if (a === '--check') opts.check = argv[++i];
+    else if (a === '--worker') opts.worker = argv[++i];
+    else if (a === '--supersedes') opts.supersedes = argv[++i];
+    else if (a === '--verifier') opts.verifier = argv[++i];
+    else if (a === '--decision') opts.decision = argv[++i];
+    else if (a === '--approve-manual') opts.approveManual = true;
     else if (a === '--conversation') opts.conversationId = argv[++i];
     else if (a === '--title') opts.title = argv[++i];
     else if (a === '--goal') opts.goal = argv[++i];
@@ -843,7 +880,7 @@ function handleSwarmPost(ctx, opts) {
   console.log(`Posted to ${ctx.boardFile}`);
 }
 
-function handleSwarmStatus(ctx) {
+function handleSwarmStatus(ctx, opts) {
   const wList = Object.values(ctx.data.workers);
   const lines = [
     `## Swarm: ${ctx.data.title} (${ctx.data.swarmId})`,
@@ -854,7 +891,7 @@ function handleSwarmStatus(ctx) {
   for (const w of wList) {
     let wtNote = '';
     let snap = null;
-    if (w.workspace === 'share' && w.worktreePath && existsSync(w.worktreePath) && w.state !== 'killed') {
+    if (!ctx.data.verification && w.workspace === 'share' && w.worktreePath && existsSync(w.worktreePath) && w.state !== 'killed') {
       try {
         snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
         const drift = gitText(ctx.data.cwd, ['rev-list', '--count', `${w.baseSha}..HEAD`]);
@@ -863,9 +900,10 @@ function handleSwarmStatus(ctx) {
       } catch (e) { wtNote = ` | wt: unknown (${e.message})`; }
     }
     const wSelection = { tier: w.tier || 'flash', model: w.model || '', effort: w.effort || 'high' };
-    lines.push(`- @${w.name} [${w.state}] (${formatWorkerSelection(wSelection)}, ${w.mode}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? `, gate=${formatGateTag(w, snap)}` : ''})`);
+    lines.push(`- @${w.name} [${w.state}] (${formatWorkerSelection(wSelection)}, ${w.mode}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? `, gate=${ctx.data.verification && !snap && w.state !== 'working' && w.state !== 'killed' ? 'unknown' : formatGateTag(w, snap)}` : ''})`);
   }
-  const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8'));
+  const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8')).replace(/^(?=### Verification\s*$|State:)/gm, '> ');
+  if (ctx.data.verification) lines.push(`\n${renderVerification(ctx.data, opts.worker)}`);
   lines.push(`\n### Board (recent)\n${boardTail}`);
   console.log(lines.join('\n'));
 }
@@ -890,6 +928,7 @@ async function handleSwarmWake(ctx, opts) {
   for (const t of targets) {
     if (t && Object.hasOwn(t, 'model')) throw new Error('DSH swarm does not support model overrides; see the dsh-worker skill.');
   }
+  if (targets.length && targets.every(t => t && typeof t === 'object' && t.name && ctx.data.workers[t.name] && ctx.data.workers[t.name].state !== 'killed')) advanceVerification(ctx);
   const results = new Array(targets.length);
   let cursor = 0;
 
@@ -1050,6 +1089,7 @@ function handleSwarmLand(ctx, opts) {
         console.error(`Warning: failed to remove temporary patch ${applyPatchFile}: ${err.message || err}`);
       }
     }
+    if (ctx.data.verification) withDirLock(`${ctx.file}.lock`, () => { const latest = JSON.parse(readFileSync(ctx.file, 'utf8')); bumpVerification(latest); latest.verification.minInheritRevision = latest.verification.revision; summarizeVerification(latest); writeSwarm(ctx.file, latest); ctx.data = latest; });
     w.landReceipt = { ...w.landReceipt, state: 'applied', appliedAt: Date.now() };
     saveSwarmWorker(ctx.file, w.name, { landReceipt: w.landReceipt });
     postToBoard(ctx.boardFile, 'coordinator', `Landed @${w.name} patch into main workspace (${snapshot.patchSha256}).`);
@@ -1123,14 +1163,16 @@ function handleSwarmPrune(opts) {
 
 async function handleSwarm(argv) {
   const SWARM_USAGE = [
-    'Usage: dsh-dispatch.mjs swarm <init|add|run|wake|post|status|land|kill|prune> [options]',
+    'Usage: dsh-dispatch.mjs swarm <init|add|run|wake|post|status|verify|land|kill|prune> [options]',
+    '  init|run [--contract <json-file>]; status [--worker <name>]',
+    '  verify --swarm <id> --check <id> [--worker <name>] [--supersedes <id>] [--approve-manual --verifier <human> [--decision pass|fail]]',
     '  land --swarm <id> --name <worker> [--apply [--kill]] [--allow-drift] [--allow-large] [--expected-patch-sha256 <64hex>] [--allow-unverified]',
     '    --kill requires --apply; after a clean land it safely removes the worker worktree.',
     '    Cleanup failure after landing prints: LANDED; KILL_FAILED: <worktreePath> (<reason>)'
   ].join('\n');
   const action = argv[0];
   if (action === '--help' || action === '-h') { console.log(SWARM_USAGE); return; }
-  if (!['init', 'add', 'run', 'wake', 'post', 'status', 'land', 'kill', 'prune'].includes(action)) {
+  if (!['init', 'add', 'run', 'wake', 'post', 'status', 'verify', 'land', 'kill', 'prune'].includes(action)) {
     console.error(SWARM_USAGE);
     process.exitCode = 2;
     return;
@@ -1146,8 +1188,9 @@ async function handleSwarm(argv) {
   if (action === 'run') return handleSwarmRun(opts);
 
   const ctx = loadSwarmContext(action, opts);
+  if (action === 'verify') { verifyCheck(ctx, opts, writeSwarm); console.log('Verification recorded.'); return; }
   if (action === 'post') return handleSwarmPost(ctx, opts);
-  if (action === 'status') return handleSwarmStatus(ctx);
+  if (action === 'status') return handleSwarmStatus(ctx, opts);
   if (action === 'add') return handleSwarmAdd(ctx, opts);
   if (action === 'wake') return handleSwarmWake(ctx, opts);
   if (action === 'land') return handleSwarmLand(ctx, opts);
@@ -1231,7 +1274,7 @@ async function handleSingle(opts) {
 const sub = process.argv[2];
 const SINGLE_USAGE = 'Usage: dsh-dispatch.mjs single [--cwd DIR] [--mode MODE] [--tier TIER] [--session-id ID] [options] [input]';
 if (sub === 'swarm') {
-  handleSwarm(process.argv.slice(3)).catch((e) => { console.error(e.message || e); process.exit(1); });
+  handleSwarm(process.argv.slice(3)).catch((e) => { console.error(e.message || e); process.exit(e.exitCode || 1); });
 } else if (sub === 'single' && hasOptionHelp(process.argv.slice(3), SINGLE_VALUE_OPTIONS)) {
   console.log(SINGLE_USAGE);
 } else if (sub === 'single') {

@@ -223,6 +223,7 @@ assert.match(markup('updateBanner'), /发现新版本 v9\.9\.9/);
 assert.ok(markup('updateBanner').includes(`当前 v0.2.0${escaped}`));
 assert.ok(markup('updateBanner').includes(`data-copy="git pull ${escaped}"`));
 assert.doesNotMatch(markup('updateBanner'), /<\/?script|javascript:|<img/i);
+assert.doesNotMatch(markup('updateBanner'), /（Beta 可选）/, 'stable and XSS payload versions are not labelled Beta');
 assert.doesNotMatch(markup('updateBanner'), /<a /, 'non-https release URLs are not linked');
 assert.match(markup('updateBanner'), /data-dismiss-update="9\.9\.9/);
 const linkUpdate = {
@@ -254,6 +255,34 @@ assert.equal(elements.updateBanner.hidden, true, 'dismissed version stays hidden
 assert.equal(markup('updateBanner'), '');
 nextStatus = status;
 
+const betaUpdate = {
+  ...linkUpdate, currentVersion: '0.2.0', latestVersion: '0.3.0-beta.1',
+  releaseUrl: 'https://example.com/releases/0.3.0-beta.1'
+};
+render({ ...status, update: betaUpdate });
+assert.equal(elements.updateBanner.hidden, false);
+assert.match(markup('updateBanner'), /发现新版本 v0\.3\.0-beta\.1（Beta 可选）/);
+assert.ok(markup('updateBanner').includes('data-dismiss-update="0.3.0-beta.1"'));
+const betaDismissTarget = {
+  dataset: { dismissUpdate: '0.3.0-beta.1' },
+  closest: selector => selector === '[data-dismiss-update]' ? betaDismissTarget : null
+};
+await elements.updateBanner.fire('click', { target: betaDismissTarget });
+await settle();
+assert.equal(elements.updateBanner.hidden, true, 'beta banner dismisses');
+assert.equal(markup('updateBanner'), '');
+assert.deepEqual(requests.filter(request => request.url === '/api/update/dismiss').at(-1).payload, { version: '0.3.0-beta.1' });
+
+render({ ...status, backends: { ...status.backends, codex: { ...status.backends.codex, swarm: { ...status.backends.codex.swarm, verification: { state: 'PARTIAL', headline: `已验证 0/1 · 缺 replay ${malicious}`, items: [{ checkId: 'replay', source: 'worker_receipt', timestamp: '2026-01-01', reason: 'self_reported_only' }], nextActions: ['主控补验'] } } } } });
+assert.ok(markup('swarmBanner').includes(`已验证 0/1 · 缺 replay ${escaped}`));
+assert.match(markup('swarmBanner'), /worker_receipt[\s\S]*2026-01-01[\s\S]*self_reported_only/);
+render(status);
+elements.swarmBanner.fire('toggle', { target: { dataset: { verification: 'codex:codex-swarm' }, open: true } });
+render({ ...status, backends: { ...status.backends, codex: { ...status.backends.codex, swarm: { ...status.backends.codex.swarm, verification: { state: 'PARTIAL', headline: '已验证 0/1', items: [], nextActions: [] } } }, dsh: { ...status.backends.dsh, swarm: { ...status.backends.dsh.swarm, id: 'codex-swarm', verification: { state: 'UNASSESSED', headline: '旧数据 · 未设验收合同', items: [], nextActions: [] } } } } });
+assert.equal((markup('swarmBanner').match(/class="swarm-line"/g) || []).length, 2);
+assert.match(markup('swarmBanner'), /data-verification="codex:codex-swarm" open/);
+assert.match(markup('swarmBanner'), /旧数据 · 未设验收合同/);
+render(status);
 assert.equal(markup('agentState'), '2 working');
 assert.equal(elements.dot.className, 'dot active');
 assert.equal(markup('planType'), 'Pro');

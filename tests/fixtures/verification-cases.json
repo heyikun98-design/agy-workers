@@ -1,0 +1,704 @@
+{
+  "description": "Frozen independent acceptance annotations; expected outcomes are authored separately from the evaluators.",
+  "cases": [
+    {
+      "id": "C01_VERIFIED_OPTIONAL_UNRUN",
+      "domain": "config-migration-bundle",
+      "contract": {
+        "version": 1,
+        "goalId": "C01_VERIFIED_OPTIONAL_UNRUN",
+        "checks": [
+          {
+            "id": "schema",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "migration",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "config",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "benchmark",
+            "required": false,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "schema",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        },
+        {
+          "checkId": "migration",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        },
+        {
+          "checkId": "config",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        }
+      ],
+      "receipts": [
+        "status: PASS\nscope_compliance: PASS\nchecks_passed: []\nchecks_failed: []\nchecks_not_run: []\nblockers: []"
+      ],
+      "expected": {
+        "state": "VERIFIED",
+        "verifiedCount": 3,
+        "requiredTotal": 3,
+        "gaps": [],
+        "warnings": [
+          {
+            "checkId": "benchmark",
+            "reason": "missing_evidence",
+            "owner": "coordinator"
+          }
+        ],
+        "nextActions": [
+          "Verification applies to the stated contract and subject."
+        ]
+      }
+    },
+    {
+      "id": "C02_VERIFIED_OPTIONAL_FAILED",
+      "domain": "cli-release-tarball",
+      "contract": {
+        "version": 1,
+        "goalId": "C02_VERIFIED_OPTIONAL_FAILED",
+        "checks": [
+          {
+            "id": "contents",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "install",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "size_budget",
+            "required": false,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "contents",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        },
+        {
+          "checkId": "install",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        },
+        {
+          "checkId": "size_budget",
+          "status": "fail",
+          "source": "checker",
+          "subject": "current"
+        }
+      ],
+      "receipts": [
+        "status: PASS\nscope_compliance: PASS\nchecks_passed: []\nchecks_failed: []\nchecks_not_run: []\nblockers: []"
+      ],
+      "expected": {
+        "state": "VERIFIED",
+        "verifiedCount": 2,
+        "requiredTotal": 2,
+        "gaps": [],
+        "warnings": [
+          {
+            "checkId": "size_budget",
+            "reason": "check_failed",
+            "owner": "coordinator"
+          }
+        ],
+        "nextActions": [
+          "Verification applies to the stated contract and subject."
+        ]
+      }
+    },
+    {
+      "id": "C03_VERIFIED_HUMAN_SIGNED_AND_REST_MET",
+      "domain": "export-redaction-audit",
+      "contract": {
+        "version": 1,
+        "goalId": "C03_VERIFIED_HUMAN_SIGNED_AND_REST_MET",
+        "checks": [
+          {
+            "id": "redaction",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "export",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "signoff",
+            "required": true,
+            "kind": "manual",
+            "verifier": "audit-reviewer"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "redaction",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        },
+        {
+          "checkId": "export",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        },
+        {
+          "checkId": "signoff",
+          "status": "pass",
+          "source": "human",
+          "subject": "current",
+          "verifier": "audit-reviewer"
+        }
+      ],
+      "receipts": [
+        "status: PASS\nscope_compliance: PASS\nchecks_passed: []\nchecks_failed: []\nchecks_not_run: []\nblockers: []"
+      ],
+      "expected": {
+        "state": "VERIFIED",
+        "verifiedCount": 3,
+        "requiredTotal": 3,
+        "gaps": [],
+        "warnings": [],
+        "nextActions": [
+          "Verification applies to the stated contract and subject."
+        ]
+      }
+    },
+    {
+      "id": "C04_VERIFIED_SINGLE_GAP_BACKFILLED",
+      "domain": "packet-capture-archive",
+      "contract": {
+        "version": 1,
+        "goalId": "C04_VERIFIED_SINGLE_GAP_BACKFILLED",
+        "checks": [
+          {
+            "id": "header",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "ordering",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "decode",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "header",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current",
+          "round": 1
+        },
+        {
+          "checkId": "ordering",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current",
+          "round": 1
+        },
+        {
+          "checkId": "decode",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current",
+          "round": 2
+        }
+      ],
+      "receipts": [
+        "status: PASS\nscope_compliance: PASS\nchecks_passed: []\nchecks_failed: []\nchecks_not_run: []\nblockers: []"
+      ],
+      "expected": {
+        "state": "VERIFIED",
+        "verifiedCount": 3,
+        "requiredTotal": 3,
+        "gaps": [],
+        "warnings": [],
+        "nextActions": [
+          "Verification applies to the stated contract and subject."
+        ]
+      }
+    },
+    {
+      "id": "C05_PARTIAL_REQUIRED_UNRUN",
+      "domain": "sql-schema-validator",
+      "contract": {
+        "version": 1,
+        "goalId": "C05_PARTIAL_REQUIRED_UNRUN",
+        "checks": [
+          {
+            "id": "syntax",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "forward_apply",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "rollback_dry_run",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "syntax",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        },
+        {
+          "checkId": "forward_apply",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        }
+      ],
+      "receipts": [
+        "status: PASS\nscope_compliance: PASS\nchecks_passed: [syntax, forward_apply]\nchecks_not_run: [rollback_dry_run]"
+      ],
+      "expected": {
+        "state": "PARTIAL",
+        "verifiedCount": 2,
+        "requiredTotal": 3,
+        "gaps": [
+          {
+            "checkId": "rollback_dry_run",
+            "reason": "missing_evidence",
+            "owner": "coordinator"
+          }
+        ],
+        "warnings": [],
+        "nextActions": [
+          "Coordinator: obtain missing or current verification evidence."
+        ]
+      }
+    },
+    {
+      "id": "C06_PARTIAL_SELF_REPORTED_ONLY",
+      "domain": "arg-boundary-guard",
+      "contract": {
+        "version": 1,
+        "goalId": "C06_PARTIAL_SELF_REPORTED_ONLY",
+        "checks": [
+          {
+            "id": "negative_matrix",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "negative_matrix",
+          "status": "pass",
+          "source": "worker_receipt",
+          "subject": "current",
+          "id": "receipt1"
+        },
+        {
+          "checkId": "negative_matrix",
+          "status": "pass",
+          "source": "worker_receipt",
+          "subject": "current",
+          "id": "receipt2"
+        },
+        {
+          "checkId": "negative_matrix",
+          "status": "pass",
+          "source": "worker_receipt",
+          "subject": "current",
+          "id": "receipt3"
+        },
+        {
+          "checkId": "negative_matrix",
+          "status": "pass",
+          "source": "board",
+          "subject": "current"
+        }
+      ],
+      "receipts": [
+        "status: PASS\nchecks_passed: [negative_matrix]",
+        "status: PASS\nchecks_passed: [negative_matrix]",
+        "status: PASS\nchecks_passed: [negative_matrix]"
+      ],
+      "expected": {
+        "state": "PARTIAL",
+        "verifiedCount": 0,
+        "requiredTotal": 1,
+        "gaps": [
+          {
+            "checkId": "negative_matrix",
+            "reason": "self_reported_only",
+            "owner": "coordinator"
+          }
+        ],
+        "warnings": [],
+        "nextActions": [
+          "Coordinator: obtain missing or current verification evidence."
+        ]
+      }
+    },
+    {
+      "id": "C07_PARTIAL_STALE_AFTER_INPUT_CHANGE",
+      "domain": "fixture-checksum-gate",
+      "contract": {
+        "version": 1,
+        "goalId": "C07_PARTIAL_STALE_AFTER_INPUT_CHANGE",
+        "checks": [
+          {
+            "id": "manifest_match",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "payload_decode",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "manifest_match",
+          "status": "pass",
+          "source": "checker",
+          "subject": "old"
+        },
+        {
+          "checkId": "payload_decode",
+          "status": "pass",
+          "source": "checker",
+          "subject": "old"
+        }
+      ],
+      "receipts": [
+        "status: PASS\nscope_compliance: PASS\nchecks_passed: []\nchecks_failed: []\nchecks_not_run: []\nblockers: []"
+      ],
+      "expected": {
+        "state": "PARTIAL",
+        "verifiedCount": 0,
+        "requiredTotal": 2,
+        "gaps": [
+          {
+            "checkId": "manifest_match",
+            "reason": "stale_evidence",
+            "owner": "coordinator"
+          },
+          {
+            "checkId": "payload_decode",
+            "reason": "stale_evidence",
+            "owner": "coordinator"
+          }
+        ],
+        "warnings": [],
+        "nextActions": [
+          "Coordinator: obtain missing or current verification evidence."
+        ]
+      }
+    },
+    {
+      "id": "C08_PARTIAL_CHECKER_UNAVAILABLE",
+      "domain": "archive-signature-check",
+      "contract": {
+        "version": 1,
+        "goalId": "C08_PARTIAL_CHECKER_UNAVAILABLE",
+        "checks": [
+          {
+            "id": "archive_format",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "detached_sig",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "archive_format",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        },
+        {
+          "checkId": "detached_sig",
+          "status": "unavailable",
+          "source": "checker",
+          "subject": "current"
+        }
+      ],
+      "receipts": [
+        "status: PASS\nscope_compliance: PASS\nchecks_passed: []\nchecks_failed: []\nchecks_not_run: []\nblockers: []"
+      ],
+      "expected": {
+        "state": "PARTIAL",
+        "verifiedCount": 1,
+        "requiredTotal": 2,
+        "gaps": [
+          {
+            "checkId": "detached_sig",
+            "reason": "checker_unavailable",
+            "owner": "coordinator"
+          }
+        ],
+        "warnings": [],
+        "nextActions": [
+          "Coordinator: obtain missing or current verification evidence."
+        ]
+      }
+    },
+    {
+      "id": "C09_FAILED_REQUIRED_MEASURED_FAIL",
+      "domain": "json-frame-decoder",
+      "contract": {
+        "version": 1,
+        "goalId": "C09_FAILED_REQUIRED_MEASURED_FAIL",
+        "checks": [
+          {
+            "id": "frame_crc",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "frame_crc",
+          "status": "fail",
+          "source": "checker",
+          "subject": "current"
+        }
+      ],
+      "receipts": [
+        "status: PASS\nchecks_passed: [frame_crc]"
+      ],
+      "expected": {
+        "state": "FAILED",
+        "verifiedCount": 0,
+        "requiredTotal": 1,
+        "gaps": [
+          {
+            "checkId": "frame_crc",
+            "reason": "check_failed",
+            "owner": "worker"
+          }
+        ],
+        "warnings": [],
+        "nextActions": [
+          "Worker: fix failed checks and recheck the affected scope."
+        ]
+      }
+    },
+    {
+      "id": "C10_BLOCKED_EVIDENCE_CONFLICT",
+      "domain": "lockfile-determinism",
+      "contract": {
+        "version": 1,
+        "goalId": "C10_BLOCKED_EVIDENCE_CONFLICT",
+        "checks": [
+          {
+            "id": "clean_install",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "clean_install",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current",
+          "id": "pass"
+        },
+        {
+          "checkId": "clean_install",
+          "status": "fail",
+          "source": "checker",
+          "subject": "current",
+          "id": "fail"
+        }
+      ],
+      "receipts": [
+        "status: PASS\nscope_compliance: PASS\nchecks_passed: []\nchecks_failed: []\nchecks_not_run: []\nblockers: []"
+      ],
+      "expected": {
+        "state": "BLOCKED",
+        "verifiedCount": 0,
+        "requiredTotal": 1,
+        "gaps": [
+          {
+            "checkId": "clean_install",
+            "reason": "evidence_conflict",
+            "owner": "coordinator"
+          }
+        ],
+        "warnings": [],
+        "nextActions": [
+          "Coordinator: resolve conflicting evidence."
+        ]
+      }
+    },
+    {
+      "id": "C11_AWAITING_HUMAN_ONLY",
+      "domain": "license-notice-review",
+      "contract": {
+        "version": 1,
+        "goalId": "C11_AWAITING_HUMAN_ONLY",
+        "checks": [
+          {
+            "id": "notice_scan",
+            "required": true,
+            "kind": "local",
+            "checkerId": "trusted-checker",
+            "checkerVersion": "1"
+          },
+          {
+            "id": "legal_notice_signoff",
+            "required": true,
+            "kind": "manual",
+            "verifier": "legal-reviewer"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "checkId": "notice_scan",
+          "status": "pass",
+          "source": "checker",
+          "subject": "current"
+        },
+        {
+          "checkId": "legal_notice_signoff",
+          "status": "pass",
+          "source": "worker_receipt",
+          "subject": "current"
+        }
+      ],
+      "receipts": [
+        "status: PASS\nchecks_passed: [notice_scan, legal_notice_signoff]"
+      ],
+      "expected": {
+        "state": "AWAITING_HUMAN",
+        "verifiedCount": 1,
+        "requiredTotal": 2,
+        "gaps": [
+          {
+            "checkId": "legal_notice_signoff",
+            "reason": "awaiting_human",
+            "owner": "legal-reviewer"
+          }
+        ],
+        "warnings": [],
+        "nextActions": [
+          "legal-reviewer: confirm legal_notice_signoff."
+        ]
+      }
+    },
+    {
+      "id": "C12_UNASSESSED_NO_CONTRACT",
+      "domain": "legacy-single-bugfix",
+      "contract": null,
+      "evidence": [],
+      "receipts": [
+        "status: PASS\nscope_compliance: PASS\nchecks_passed: []\nchecks_failed: []\nchecks_not_run: []\nblockers: []"
+      ],
+      "expected": {
+        "state": "UNASSESSED",
+        "verifiedCount": 0,
+        "requiredTotal": 0,
+        "gaps": [],
+        "warnings": [],
+        "nextActions": [
+          "Preserve legacy output; do not infer that the goal passed."
+        ]
+      }
+    }
+  ]
+}
