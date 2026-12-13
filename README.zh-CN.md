@@ -116,6 +116,15 @@ Swarm 可选目标验收以 `swarm init --contract <file>` 开始（`swarm run` 
 - 安装 DeepSeek Harness（`dsh`）。dsh-worker 默认使用 Desktop 认证。设置 `DEEPSEEK_API_KEY` 可使用 API Key 模式（可选 `DEEPSEEK_BASE_URL`）；也可在 `~/.dsh/worker-auth.json` 中写入 `{"mode":"api","apiKey":"YOUR_API_KEY"}`。将文件的 `mode` 设为 `desktop` 可切回；环境变量密钥优先。API Key 模式会在 Sidecar 显示可用 API 余额。
 - 设置 `CODEX_BIN` 或 `DSH_BIN` 为可执行文件路径，可覆盖自动查找。
 
+## Worker 上下文与验收
+
+- Codex 在没有显式模型和侧栏覆盖时，使用 `single --profile default` 继承本机配置。结合实际能力、诊断难度、模块耦合与验证要求选择模型。派工前解决固定选项冲突。
+- 两个引擎共用执行、范围与证据要求。任务单可补充已确认的决策、失败尝试和待验证的推测，并区分必需检查与可选检查。单任务支持普通回答。Swarm 的分析和审查任务先提供发现，再附简短 YAML 回执。
+- 普通 `wake` 向原会话发送更新。`wake --fresh` 或缺少会话 ID 时，派工器发送总目标、原任务单、近期协调者更新、上次证据摘要和最新消息，不回放共享看板或原始日志。旧任务或上下文缺失时应重述当前范围与验收要求。无关任务另起 Worker。
+- 本地 `swarm.json` 的 `taskContext` 保存经过凭据过滤的任务单和近期协调者更新。更新按完整消息保留，合计最多 8,192 个 UTF-16 码元，省略时会标记。过滤有局限，请勿在请求中放入密钥或敏感细节。
+- 必需条件均验证通过才报 PASS，未满足或未验证报 PARTIAL，缺少前置条件报 BLOCKED。含 `checks_not_run: ["required: replay"]` 的 PASS 会被判为 PARTIAL，无法通过常规落地检查。可选项如 `"optional: UI"` 和旧版无标记项不会自动阻止落地。仍需核实遗漏项，独立验收可用目标契约。
+- Worker 在执行预算内自主纠错。协调 Skill 规定同一未解决任务在有新证据或新方案时可自主补派一次，跨引擎和会话累计。CLI 不强制计次。
+
 ## 工作原理与安全
 
 - **零自定义 Agent：** 使用 `disable-model-invocation: true`，仅在显式调用时运行，保留标准 1x 配额。
@@ -150,6 +159,7 @@ Swarm 状态和留言板默认保存在 `~/.codex/swarms/` 和 `~/.dsh/swarms/`�
 ```sh
 git diff --check
 cmp plugins/codex-worker/bin/receipt-gate.mjs plugins/dsh-worker/bin/receipt-gate.mjs
+cmp plugins/codex-worker/lib/worker-prompt.mjs plugins/dsh-worker/lib/worker-prompt.mjs
 cmp plugins/codex-worker/lib/verification.mjs plugins/dsh-worker/lib/verification.mjs
 cmp plugins/codex-worker/lib/swarm-verification.mjs plugins/dsh-worker/lib/swarm-verification.mjs
 node examples/verification/demo.mjs

@@ -6,7 +6,8 @@ import { readContract, validatePaths as validateVerificationPaths, render as ren
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { SWARM_RECEIPT_PROMPT_LINES, redactCredentials, persistWorkerOutput, compactWorkerResult, outputReference, renderSwarmBatch, classifyWorkerOutput, captureSnapshotMeta, evaluateWorkerCompletion, evaluateLandingGate, formatGateTag } from './receipt-gate.mjs';
+import { initialContext, nextContext, singlePrompt, swarmPrompt } from '../lib/worker-prompt.mjs';
+import { redactCredentials, persistWorkerOutput, compactWorkerResult, outputReference, renderSwarmBatch, classifyWorkerOutput, captureSnapshotMeta, evaluateWorkerCompletion, evaluateLandingGate, formatGateTag } from './receipt-gate.mjs';
 import { isValidModelIdentifier, resolveWorkerSelection } from '../lib/prefs.cjs';
 
 const DEFAULT_CODEX_BIN = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
@@ -449,8 +450,8 @@ function initSwarm(opts) {
     ...(verification ? { verification } : {}),
     engine: 'codex',
     ...resolveAgContext(opts.conversation),
-    title: opts.title,
-    goal: opts.goal,
+    title: redactCredentials(opts.title),
+    goal: redactCredentials(opts.goal),
     cwd: opts.cwd,
     ...(opts.board ? { boardFile: opts.board } : {}),
     createdAt: Date.now(),
@@ -463,7 +464,7 @@ function initSwarm(opts) {
   const boardFile = opts.board || join(dir, 'board.md');
   mkdirSync(dirname(boardFile), { recursive: true });
   withDirLock(`${boardFile}.lock`, () => {
-    if (!existsSync(boardFile)) writeFileSync(boardFile, `# ${opts.title}\n\n**Goal:** ${opts.goal || '(none)'}\n**Repo:** \`${opts.cwd}\`\n`, 'utf8');
+    if (!existsSync(boardFile)) writeFileSync(boardFile, `# ${swarm.title}\n\n**Goal:** ${swarm.goal || '(none)'}\n**Repo:** \`${opts.cwd}\`\n`, 'utf8');
     else appendFileSync(boardFile, `\n### [${nowIso()}] @coordinator\nCodex swarm ${swarmId} joined this board.\n`, 'utf8');
   });
   writeFileSync(CURRENT_SWARM_FILE, JSON.stringify({ swarmId }, null, 2), 'utf8');
@@ -551,6 +552,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
     postToBoard(ctx.boardFile, 'coordinator', `@${name} (${profile}${modelLabel(model)}${effortLabel(reasoningEffort)}, ${sandbox}, ${workspace}):\n${brief}`);
     ctx.data.workers[name] = {
       name,
+      taskContext: initialContext(brief),
       profile,
       model,
       reasoningEffort,
@@ -583,15 +585,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       const idx = cursor++;
       if (idx >= prepared.length) break;
       const w = prepared[idx];
-      const prompt = [
-        `You are Swarm member @${w.name} (cwd: ${w.taskCwd}).`,
-        ...(ctx.data.goal ? [`Overall goal: ${ctx.data.goal}`] : []),
-        `Shared board: ${ctx.boardFile} (read on demand ONLY if you need contracts posted by other members; your final report is posted to the board automatically).`,
-        `--- Task ---`,
-        w.brief,
-        `--- Reporting Requirements ---`,
-        ...SWARM_RECEIPT_PROMPT_LINES
-      ].join('\n');
+      const prompt = swarmPrompt(ctx, w, w.brief);
 
       const res = await runSingleCodex({
         codexBin,
@@ -746,7 +740,7 @@ async function handleSwarmWake(ctx, opts) {
       const reasoningEffort = normalizeEffort(selection.reasoningEffort);
       announcePrefsOverride(`@${w.name}`, { ...selection, model, reasoningEffort });
       const fresh = opts.fresh || t.fresh === true;
-      if (fresh) w.sessionId = '';
+      let prompt;
       w.wakeCount = (w.wakeCount || 0) + 1;
       if (w.wakeCount >= 2 && !fresh) console.error(`@${w.name}: consider recording a summary or using --fresh.`);
       const prevUsage = w.usage || {};
@@ -756,6 +750,9 @@ async function handleSwarmWake(ctx, opts) {
       const startWake = () => {
         const latestWorker = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
         if (!latestWorker || latestWorker.state === 'killed' || latestWorker.state === 'working') throw new Error(`Worker @${w.name} is no longer available for wake.`);
+        w.sessionId = fresh ? '' : latestWorker.sessionId || '';
+        prompt = swarmPrompt(ctx, { ...latestWorker, name: w.name, sessionId: w.sessionId }, t.message, true);
+        w.taskContext = nextContext(latestWorker.taskContext, t.message);
         w.executionId = latestWorker.executionId || randomUUID().replaceAll('-', '').slice(0, 12);
         w.outputPath = '';
         w.outputError = undefined;
@@ -775,11 +772,6 @@ async function handleSwarmWake(ctx, opts) {
       } else startWake();
 
       postToBoard(ctx.boardFile, 'coordinator', `@${w.name} (${profile}${modelLabel(model)}${effortLabel(reasoningEffort)}): ${t.message}`);
-      const prompt = [
-        `Coordinator woke @${w.name} (re-read shared board ${ctx.boardFile} on demand ONLY if you need updated cross-member contracts):`,
-        t.message,
-        ...SWARM_RECEIPT_PROMPT_LINES
-      ].join('\n');
 
       const res = await runSingleCodex({
         codexBin,
@@ -1165,7 +1157,7 @@ async function handleSingle(argv) {
   const title=prompt.match(/^Codex Worker \[(?:default|luna|terra|sol)\]:[ \t]*([^\r\n]+)/)?.[1] || prompt.trim().split(/\r?\n/)[0]?.slice(0,140) || 'task';
   const start=Date.now(), task={ runKey: randomUUID(), id:'single', title, profile:o.profile, model:o.model || '', reasoningEffort:o.reasoningEffort || '', sandbox:o.sandbox, cwd:o.cwd, ...ag, pid:process.pid, sessionId:o.sessionId || '', usage:{}, status:'running', startedAt:start, updatedAt:start };
   const codexBin=findCodexBin(); recordSingle(task);
-  const result=await runSingleCodex({ codexBin, profile:o.profile, model:o.model || '', reasoningEffort:o.reasoningEffort, sandbox:o.sandbox, cwd:o.cwd, title, prompt, sessionId:o.sessionId, skipGitCheck:o.skip, timeoutSec:o.timeout, maxChars:o.maxChars, onProgress: p => { Object.assign(task,p,{updatedAt:Date.now()}); recordSingle(task); } });
+  const result=await runSingleCodex({ codexBin, profile:o.profile, model:o.model || '', reasoningEffort:o.reasoningEffort, sandbox:o.sandbox, cwd:o.cwd, title, prompt:singlePrompt(prompt), sessionId:o.sessionId, skipGitCheck:o.skip, timeoutSec:o.timeout, maxChars:o.maxChars, onProgress: p => { Object.assign(task,p,{updatedAt:Date.now()}); recordSingle(task); } });
   Object.assign(task,{receipt:result.receipt || classifyWorkerOutput('').receipt, receiptOutcome:result.receiptOutcome || 'missing', pid:null, sessionId:result.sessionId, usage:result.usage, status:result.blocked?'blocked':(result.exitCode===0?'ok':'fail'), blockedReason:result.blockedReason, elapsedSec:Number(result.elapsedSec), updatedAt:Date.now(), finishedAt:Date.now()}); recordSingle(task);
   if (result.receipt?.present && !['pass', 'blocked'].includes(result.receiptOutcome)) console.error(`[receipt] outcome=${result.receiptOutcome}`);
   if (result.stdout) console.log(result.stdout); if (result.stderrTail && result.exitCode) console.error(result.stderrTail);

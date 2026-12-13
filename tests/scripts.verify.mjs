@@ -225,9 +225,9 @@ try {
   writeFileSync(updateCache, JSON.stringify({ checkedAt: Date.now(), latestVersion: '99.0.0', releaseUrl: 'https://example.test/release', source: 'release' }));
   const updateEnv = { ...override, AGY_WORKERS_NO_UPDATE_CHECK: '', AGY_WORKERS_UPDATE_CHECK: '1',
     AGY_WORKERS_CONFIG_DIR: join(root, 'update-config'), AGY_WORKERS_UPDATE_CACHE_FILE: updateCache };
-  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0 is available \(installed v0\.3\.0-beta\.1\)\. Run: git pull && bash scripts\/install\.sh --copy \(https:\/\/example\.test\/release\)/);
+  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0 is available \(installed v0\.3\.0-beta\.2\)\. Run: git pull && bash scripts\/install\.sh --copy \(https:\/\/example\.test\/release\)/);
   writeFileSync(updateCache, JSON.stringify({ checkedAt: Date.now(), latestVersion: '99.0.0-beta.1', releaseUrl: 'https://example.test/release', source: 'release' }));
-  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0-beta\.1 \(beta, optional\) is available \(installed v0\.3\.0-beta\.1\)\./);
+  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0-beta\.1 \(beta, optional\) is available \(installed v0\.3\.0-beta\.2\)\./);
   assert.doesNotMatch(run('doctor', [], 0, { ...updateEnv, AGY_WORKERS_NO_UPDATE_CHECK: '1' }), /INFO Update:/);
   assert.doesNotMatch(run('doctor', ['--no-update-check'], 0, updateEnv), /INFO Update:/);
   writeFileSync(join(override.AGY_PLUGINS_DIR, 'dsh-worker', 'plugin.json'), 'modified');

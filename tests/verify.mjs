@@ -2274,6 +2274,82 @@ process.exit(Number(process.env.CONTRACT_EXIT || 0));
   }
 }
 
+async function testWorkerPromptDelivery() {
+  for (const [engine, dispatch] of [['codex', CODEX_DISPATCH], ['dsh', DSH_DISPATCH]]) {
+    const tmp = mkdtempSync(join(tmpdir(), `prompt-${engine}-`));
+    try {
+      const home = join(tmp, 'home'), fake = join(tmp, 'worker'), capture = join(tmp, 'capture');
+      const { repo } = initTempGitRepo(tmp);
+      writeFileSync(fake, `#!/usr/bin/env node
+const fs = require('node:fs');
+fs.writeFileSync(process.env.CAPTURE, JSON.stringify({ prompt: fs.readFileSync(0, 'utf8'), args: process.argv.slice(2) }));
+const text = process.env.REPLY;
+const codex = process.env.ENGINE === 'codex';
+console.log(JSON.stringify(codex ? { type: 'thread.started', thread_id: 'prior-id' } : { type: 'session', sessionId: 'prior-id' }));
+console.log(JSON.stringify(codex ? { type: 'item.completed', item: { type: 'agent_message', text } } : { type: 'final', text }));
+`, { mode: 0o755 });
+      const env = { HOME: home, CODEX_HOME: home, DSH_HOME: home, CODEX_BIN: fake, DSH_BIN: fake,
+        ENGINE: engine, CAPTURE: capture, FIXTURE_SECRET: 'fixture-should-be-redacted' };
+      const pass = 'Finding: see example.txt:2\n```yaml\nstatus: PASS\nscope_compliance: PASS\nchecks_passed: [unit]\n';
+      const call = (args, input, skip = 'optional: UI') => {
+        const reply = pass + 'checks_not_run: ["' + skip + '"]\n```';
+        const r = run(process.execPath, [dispatch, ...args], { cwd: repo, env: { ...env, REPLY: reply }, input });
+        assert.equal(r.code, 0, engine + ': ' + r.stdout + r.stderr);
+        return JSON.parse(readFileSync(capture, 'utf8'));
+      };
+      const single = call(['single', '--cwd', repo, '-'], 'Find the source.');
+      assert.match(single.prompt, /Find the source\./);
+      assert.match(single.prompt, /Only if a structured receipt/);
+      assert.doesNotMatch(single.prompt, /Shared board:/);
+      if (engine === 'codex') assert.ok(!single.args.includes('-p') && !single.args.includes('-m'));
+
+      const order = { name: 'one', brief: 'Scope: keep.txt only. Acceptance: replay. ' + env.FIXTURE_SECRET };
+      const initial = call(['swarm', 'run', '--swarm', 'test', '--cwd', repo, '--goal', 'overall-marker'], JSON.stringify([order]));
+      const file = join(home, 'swarms', 'test', 'swarm.json');
+      const state = () => JSON.parse(readFileSync(file, 'utf8'));
+      assert.match(initial.prompt, /End with one fenced YAML/);
+      for (const prompt of [initial.prompt, single.prompt]) {
+        assert.match(prompt, /existing changes/);
+        assert.match(prompt, /PASS requires evidence/);
+      }
+      assert.equal(state().workers.one.landEligible, true);
+      assert.ok(!readFileSync(file, 'utf8').includes(env.FIXTURE_SECRET));
+      const args = ['swarm', 'wake', '--swarm', 'test', '--name', 'one'];
+      const resumed = call([...args, '-m', 'Preserve JSON.'], undefined, 'required: replay');
+      assert.ok(resumed.args.includes('prior-id'));
+      assert.doesNotMatch(resumed.prompt, /keep\.txt only|overall-marker/);
+      const worker = state().workers.one;
+      assert.equal(worker.receiptOutcome, 'partial');
+      assert.equal(worker.receipt.reportedStatus, 'PASS');
+      assert.equal(worker.landEligible, false);
+      assert.ok(worker.landBlockReasons.includes('required_check_not_run'));
+      writeFileSync(join(home, 'swarms', 'test', 'board.md'), 'untrusted-board-marker');
+      const fresh = call([...args, '--fresh', '-m', 'Now verify.']);
+      assert.ok(!fresh.args.includes('prior-id'));
+      for (const part of ['overall-marker', 'keep.txt only', 'Acceptance: replay', 'Preserve JSON.', 'required: replay', 'Now verify.']) {
+        assert.equal(fresh.prompt.split(part).length, 2, part);
+      }
+      assert.doesNotMatch(fresh.prompt, /untrusted-board-marker|fixture-should-be-redacted/);
+      assert.ok(fresh.prompt.indexOf('Preserve JSON.') < fresh.prompt.indexOf('Now verify.'));
+      const legacy = state();
+      delete legacy.workers.one.taskContext;
+      legacy.workers.one.sessionId = '';
+      writeFileSync(file, JSON.stringify(legacy));
+      const lost = call([...args, '-m', 'Recheck.']);
+      assert.match(lost.prompt, /Context incomplete/);
+      assert.doesNotMatch(lost.prompt, /keep\.txt only|untrusted-board-marker/);
+      const mod = await import(`../plugins/${engine}-worker/lib/worker-prompt.mjs`);
+      const bounded = mod.nextContext(mod.initialContext('Scope.'), 'x'.repeat(8193));
+      assert.equal(bounded.incomplete, true);
+      assert.deepEqual(bounded.updates, []);
+      assert.equal(bounded.brief, 'Scope.');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+  console.log('[PASS] Single, resumed, fresh and legacy prompt delivery and required-check gates (both engines)');
+}
+
 async function main() {
   // The suite uses fake workers; keep unrelated tests independent of the host Seatbelt.
   process.env.CODEX_SANDBOX_EXEC_BIN = '/usr/bin/true';
@@ -2287,6 +2363,7 @@ async function main() {
     execFileSync(process.execPath, [fileURLToPath(new URL(suite, import.meta.url))], { stdio: 'inherit' });
   }
 
+  await testWorkerPromptDelivery();
   await testPhaseTwoOutputs();
   await testSwarmAddWakeContracts();
   await testReceiptAndLandingGate();

@@ -4,6 +4,13 @@ Notable changes to agy-workers are recorded here.
 
 ## [Unreleased]
 
+## [0.3.0-beta.2] - 2026-12-14
+
+- Include the configured Codex default profile in routing. Move command examples into plugin-local references and clarify authorization, independent tasks and the coordinator retry budget.
+- Align single and Swarm execution guidance across Codex and DSH. Restore worker-specific context on fresh or sessionless wakes using the original assignment, bounded coordinator updates and previous receipt evidence. Swarm state now retains filtered task context.
+- Preserve substantive findings before Swarm receipts. Normalize PASS with explicitly required skipped checks to PARTIAL and block ordinary landing. Preserve optional and untagged receipt behavior.
+- Test delivered prompts, redaction, fresh and legacy recovery, and required versus optional omissions with isolated fake workers.
+
 ## [0.3.0-beta.1] - 2026-12-12
 
 0.3.0-beta.1 is an optional Beta test release. Users who prefer stable releases can dismiss the update reminder or remain on 0.2.0 until 0.3.0 ships.

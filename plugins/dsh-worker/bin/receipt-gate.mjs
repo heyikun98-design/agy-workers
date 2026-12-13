@@ -2,7 +2,27 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 // Dependency-free receipt and snapshot contract shared by both dispatchers.
-export const SWARM_RECEIPT_PROMPT_LINES = ['For routine tasks, output ONLY the receipt. Include concise findings before the receipt ONLY when explicitly requested or required to justify a key decision; cite existing file paths/line numbers instead of quoting full text. End with one fenced YAML receipt.', 'Append a structured receipt upon completion (YAML key-value pairs, <=15 lines, NEVER run git commit):', 'status: PASS | PARTIAL | BLOCKED', 'changed_files: []', 'scope_compliance: PASS | FAIL | N/A', 'checks_passed: []', 'checks_failed: []', 'checks_not_run: []', 'blockers: []'];
+const receiptFields = [
+  'status: PASS | PARTIAL | BLOCKED',
+  'changed_files: []',
+  'scope_compliance: PASS | FAIL | N/A',
+  'checks_passed: []',
+  'checks_failed: []',
+  'checks_not_run: []',
+  'blockers: []'
+];
+
+export const SWARM_RECEIPT_PROMPT_LINES = [
+  'For routine implementation, keep evidence in the receipt. For analysis, review or research, give the requested findings and source pointers first.',
+  'End with one fenced YAML receipt (up to 15 lines).',
+  ...receiptFields
+];
+export const SINGLE_RECEIPT_PROMPT_LINES = [
+  'Use the requested answer format. Only if a structured receipt is requested without another schema, use this fenced YAML format:',
+  ...receiptFields
+];
+
+const requiredCheckSkipped = receipt => receipt?.checksNotRun?.some(item => /^required\s*:/i.test(String(item).trim()));
 const fields = { changed_files: 'changedFiles', checks_executed: 'checksExecuted', checks_passed: 'checksPassed', checks_failed: 'checksFailed', checks_not_run: 'checksNotRun', remaining_risks: 'remainingRisks', blockers: 'blockers' };
 const scalar = s => s.trim().replace(/^(['"])(.*)\1$/, '$2');
 function list(value) {
@@ -55,6 +75,11 @@ export function parseWorkerReceipt(stdout) {
   if (result.errors.includes('invalid_status')) result.reportedBlocked = false;
   result.valid = result.errors.length === 0 && seen.has('status');
   if (!result.valid) result.status = 'INVALID';
+  // Keep untagged historical receipts compatible. Explicit omissions cannot pass.
+  if (result.status === 'PASS' && requiredCheckSkipped(result)) {
+    result.reportedStatus = result.status;
+    result.status = 'PARTIAL';
+  }
   return result;
 }
 export function classifyWorkerOutput(stdout) {
@@ -76,6 +101,7 @@ export function evaluateWorkerCompletion({ state, workspace, receipt, completion
   if (workspace === 'share' && receipt?.scopeCompliance == null) reasons.push('scope_compliance_missing');
   if (workspace === 'share' && receipt?.scopeCompliance === 'FAIL') reasons.push('scope_compliance_failed');
   if (receipt?.checksFailed?.length) reasons.push('checks_failed');
+  if (requiredCheckSkipped(receipt)) reasons.push('required_check_not_run');
   if (receipt?.blockers?.length) reasons.push('blockers_present');
   if (workspace === 'share') {
     if (Number(runAttempt || 0) > 0 && !completionSnapshot) reasons.push('completion_snapshot_missing');

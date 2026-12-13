@@ -116,6 +116,15 @@ The verification framework reads explicitly declared inputs inside the workspace
 - Install DeepSeek Harness (`dsh`). dsh-worker defaults to Desktop authentication. Set `DEEPSEEK_API_KEY` for API Key mode (optionally `DEEPSEEK_BASE_URL`), or put `{"mode":"api","apiKey":"YOUR_API_KEY"}` in `~/.dsh/worker-auth.json`. Set its `mode` to `desktop` to switch back; the environment key takes precedence. API Key mode displays available API balance in the sidecar.
 - Set `CODEX_BIN` or `DSH_BIN` to an executable path to override discovery.
 
+## Worker context and acceptance
+
+- For Codex, `single --profile default` uses the local configuration when no explicit model or sidebar override applies. Choose by actual capabilities, task ambiguity, coupling and verification needs. Resolve conflicting pinned choices before dispatch.
+- Both engines share execution, scope and evidence guidance. A brief can include confirmed decisions, failed attempts and tentative hypotheses. State required and optional checks explicitly. Single supports plain answers. Swarm includes findings before a compact YAML receipt for analysis and review.
+- Normal `wake` sends the update to the existing session. With `wake --fresh` or a missing session ID, the dispatcher sends the goal, original assignment, recent coordinator updates, a bounded prior evidence summary and the current message. It does not replay the shared board or raw logs. Restate current scope and acceptance for legacy or incomplete context. Start a new worker for unrelated tasks.
+- The local `swarm.json` stores a credential-filtered brief and recent coordinator updates in `taskContext`. Updates retain whole messages up to 8,192 UTF-16 code units. Omissions are flagged. Keep secrets and sensitive details out of requests. Filtering is best effort.
+- Use PASS for verified requirements, PARTIAL for unmet or unverified requirements and BLOCKED for missing prerequisites. A PASS with `checks_not_run: ["required: replay"]` becomes PARTIAL and fails the normal landing gate. Optional entries such as `"optional: UI"` and legacy untagged entries do not automatically fail the gate. Inspect omissions and use goal contracts for independent verification.
+- Worker self-correction stays within the execution budget. The coordinator skill allows one evidence-based autonomous re-dispatch per unresolved task across engines and sessions. This is guidance, not a CLI counter.
+
 ## How It Works & Safety
 
 - **0 custom agents:** explicit invocation with `disable-model-invocation: true` preserves the standard 1x quota.
@@ -150,6 +159,7 @@ Update checks: the Workers Hub, Codex Worker, and DSH Worker panels (non-blockin
 ```sh
 git diff --check
 cmp plugins/codex-worker/bin/receipt-gate.mjs plugins/dsh-worker/bin/receipt-gate.mjs
+cmp plugins/codex-worker/lib/worker-prompt.mjs plugins/dsh-worker/lib/worker-prompt.mjs
 cmp plugins/codex-worker/lib/verification.mjs plugins/dsh-worker/lib/verification.mjs
 cmp plugins/codex-worker/lib/swarm-verification.mjs plugins/dsh-worker/lib/swarm-verification.mjs
 node examples/verification/demo.mjs
