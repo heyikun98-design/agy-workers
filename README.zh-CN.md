@@ -115,12 +115,29 @@ Swarm 可选目标验收以 `swarm init --contract <file>` 开始（`swarm run` 
 - `dsh` headless CLI 没有直接的 `--model` 参数：`single` 接受自定义 `--patch`，swarm CLI/JSON 则拒绝 `--model` / `model`。使用 OpenCode Go 认证时，保存的侧栏模型偏好同时适用于 single 和 swarm；其他认证模式会忽略该偏好，并清空 Worker 状态中的实际模型。详见 [dsh Worker skill](plugins/dsh-worker/skills/dsh-worker/SKILL.md)。
 - 安装 DeepSeek Harness（`dsh`）。dsh-worker 默认使用 Desktop 认证。设置 `DEEPSEEK_API_KEY` 可使用 API Key 模式（可选 `DEEPSEEK_BASE_URL`）；也可在 `~/.dsh/worker-auth.json` 中写入 `{"mode":"api","apiKey":"YOUR_API_KEY"}`。将文件的 `mode` 设为 `desktop` 可切回；环境变量密钥优先。API Key 模式会在 Sidecar 显示可用 API 余额。
 - 设置 `CODEX_BIN` 或 `DSH_BIN` 为可执行文件路径，可覆盖自动查找。
+- 派工器默认给 `codex exec` 和 `codex exec resume` 传入 `-c approval_policy="never"`，以非交互方式运行。如需保留外部会话已保存的审批策略，使用 `--approval-policy inherit`。
+
+### 超时与恢复
+
+超时以整数秒设置。优先级从高到低依次为单个 Worker 的 JSON 配置、命令行参数、环境变量和默认值。
+
+| 限制 | 命令行参数 | Worker JSON | Codex（默认值） | DSH（默认值） |
+| --- | --- | --- | --- | --- |
+| 总时限 | `--timeout` | `timeout` | `CODEX_WORKER_TIMEOUT`（1800 秒） | `DSH_WORKER_TIMEOUT`（300 秒） |
+| 空闲时限 | `--idle-timeout` | `idleTimeout` | `CODEX_WORKER_IDLE_TIMEOUT`（0，关闭） | `DSH_WORKER_IDLE_TIMEOUT`（0，关闭） |
+
+- 无人值守时可按需启用空闲超时。派工器识别到 Worker 事件时只重置空闲计时器。长时间没有输出的测试也可能触发空闲超时。
+- 长任务运行约 10 分钟时，协调者应通过只读的 `swarm status --swarm <id>` 查看实时更新的 `last activity`。该命令会将 PID 已失效的 Worker 标为 `interrupted (stale pid)`。任务中断后，只有确认派工进程和已记录的子进程均已退出，`wake` 才能接管仍标为 `working` 的 Worker。
+- 超时后，派工器会尽力清理本地进程组。通过 SSH 执行命令时，仍需在远端设置超时或进程监管。
+- `swarm add`、`run` 和 `wake` 可用 `--file <path>` 代替位置参数指定输入文件。每次只选一种输入来源。
 
 ## Worker 上下文与验收
 
 - Codex 在没有显式模型和侧栏覆盖时，使用 `single --profile default` 继承本机配置。结合实际能力、诊断难度、模块耦合与验证要求选择模型。派工前解决固定选项冲突。
-- 两个引擎共用执行、范围与证据要求。任务单可补充已确认的决策、失败尝试和待验证的推测，并区分必需检查与可选检查。单任务支持普通回答。Swarm 的分析和审查任务先提供发现，再附简短 YAML 回执。
+- 两个引擎共用执行、范围与证据要求。任务单可补充已确认的决策、失败尝试和待验证的推测，并区分必需检查与可选检查。单任务分开呈现任务正文、执行要求和汇报要求。普通问答直接作答，需要机器解析时请明确要求结构化回执。Swarm 的分析和审查任务先提供发现，再附简短 YAML 回执。
 - 普通 `wake` 向原会话发送更新。`wake --fresh` 或缺少会话 ID 时，派工器发送总目标、原任务单、近期协调者更新、上次证据摘要和最新消息，不回放共享看板或原始日志。旧任务或上下文缺失时应重述当前范围与验收要求。无关任务另起 Worker。
+- 使用新会话交接的结构化摘要 `priorEvidence` 前，请先核实证据。摘要会尽可能附上尝试序号、状态、超时原因和快照哈希（`patchSha256`、`baseSha`）。若缺少回执或回执各列表均为空，派工器会改用差异统计和最近活动。
+- 上次证据摘要为完整 JSON，最多 2,048 个 UTF-16 码元。优先为结果、阻塞原因、失败项、未执行项（必测优先）和输出路径预留空间，再列出改动和通过项。超长字段可能以省略号结尾。`truncated` 为真时，`omitted` 记录每个列表中整条省略的数量。完整细节请查阅原始输出。
 - 本地 `swarm.json` 的 `taskContext` 保存经过凭据过滤的任务单和近期协调者更新。更新按完整消息保留，合计最多 8,192 个 UTF-16 码元，省略时会标记。过滤有局限，请勿在请求中放入密钥或敏感细节。
 - 必需条件均验证通过才报 PASS，未满足或未验证报 PARTIAL，缺少前置条件报 BLOCKED。含 `checks_not_run: ["required: replay"]` 的 PASS 会被判为 PARTIAL，无法通过常规落地检查。可选项如 `"optional: UI"` 和旧版无标记项不会自动阻止落地。仍需核实遗漏项，独立验收可用目标契约。
 - Worker 在执行预算内自主纠错。协调 Skill 规定同一未解决任务在有新证据或新方案时可自主补派一次，跨引擎和会话累计。CLI 不强制计次。
@@ -129,6 +146,7 @@ Swarm 可选目标验收以 `swarm init --contract <file>` 开始（`swarm run` 
 
 - **零自定义 Agent：** 使用 `disable-model-invocation: true`，仅在显式调用时运行，保留标准 1x 配额。
 - 快照使用临时 `GIT_INDEX_FILE`，不改动用户的 Git 暂存区。写入型 Swarm Worker 从 HEAD 检出独立 worktree，不包含主工作区未提交的改动。
+- 使用 `swarm kill --swarm <id> (--name <worker> | --all) [--force]` 清理指定 Worker 或全部 Worker，两种选择互斥。即使加上 `--force`，也会拒绝清理仍在运行或无法确认进程是否已退出的 Worker。
 - 先审查导出的快照，再使用 `land --apply`。默认 `kill` 会利用落地回执检查并保护未落地工作；`--force` 会放弃保护。若已落地但清理失败，不要重复 land。
 - 用 `--board` 指定同一个绝对路径留言板，可跨引擎协作。验收按风险分级：小改检查范围和证据，常规改动审查关键 diff，高风险改动独立复验。
 - 命令、回执和清理细节见 [Codex Worker skill](plugins/codex-worker/skills/codex-worker/SKILL.md) 与 [dsh Worker skill](plugins/dsh-worker/skills/dsh-worker/SKILL.md)。

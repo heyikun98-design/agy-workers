@@ -18,6 +18,10 @@ const CODEX_STATUS = fileURLToPath(new URL('../plugins/codex-worker/bin/codex-st
 const CODEX_MAIN = fileURLToPath(new URL('../plugins/codex-worker/sidecars/codex/main.mjs', import.meta.url));
 const DSH_MAIN = fileURLToPath(new URL('../plugins/dsh-worker/sidecars/dsh/main.mjs', import.meta.url));
 
+function codexConfig(args, key) {
+  return args.filter((arg, i) => args[i - 1] === '-c' && arg.startsWith(key + '='));
+}
+
 function run(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, {
     cwd: opts.cwd,
@@ -542,9 +546,7 @@ async function testCodexProQuotaAndPrefs() {
       const profileIndex = args.indexOf('-p');
       assert.notEqual(profileIndex, -1, `missing -p in ${JSON.stringify(args)}`);
       assert.equal(args[profileIndex + 1], profile);
-      const effortIndex = args.indexOf('-c');
-      assert.notEqual(effortIndex, -1, `missing -c in ${JSON.stringify(args)}`);
-      assert.equal(args[effortIndex + 1], `model_reasoning_effort=${effort}`);
+      assert.deepEqual(codexConfig(args, 'model_reasoning_effort'), [`model_reasoning_effort=${effort}`]);
     };
     writeFileSync(join(dispatchHome, 'worker-prefs.json'), JSON.stringify({ profile: 'terra', reasoningEffort: 'high' }));
     const singleForced = run('node', [CODEX_DISPATCH, 'single', '--cwd', repo, '--skip-git-repo-check', '--profile', 'luna', '--effort', 'low'], { env: dispatchEnv, input: 'single preference override\n' });
@@ -1065,14 +1067,14 @@ async function testPrefsDispatchNoticesAndPersistence() {
     const codexWakeAuto = codexCall(['swarm', 'wake', '--swarm', codexSwarm, '--name', 'prefs-worker', '-m', 'continue']);
     assert.doesNotMatch(codexWakeAuto.stderr, /\[codex-dispatch\]/);
     let wakeArgs = lastArgs(codexLog);
-    assert.equal(wakeArgs[wakeArgs.indexOf('-c') + 1], 'model_reasoning_effort=high');
+    assert.deepEqual(codexConfig(wakeArgs, 'model_reasoning_effort'), ['model_reasoning_effort=high']);
     assert.equal(codexState().workers['prefs-worker'].reasoningEffort, 'high');
 
     codexPrefs.writePrefs(codexHome, { profile: 'auto', model: '', reasoningEffort: 'max' });
     const codexWakeOverridden = codexCall(['swarm', 'wake', '--swarm', codexSwarm, '--name', 'prefs-worker', '-m', 'max']);
     assert.match(codexWakeOverridden.stderr, /^\[codex-dispatch\] @prefs-worker: terra\/max$/m);
     wakeArgs = lastArgs(codexLog);
-    assert.equal(wakeArgs[wakeArgs.indexOf('-c') + 1], 'model_reasoning_effort=max');
+    assert.deepEqual(codexConfig(wakeArgs, 'model_reasoning_effort'), ['model_reasoning_effort=max']);
     assert.equal(codexState().workers['prefs-worker'].reasoningEffort, 'max');
     assert.equal(codexState().workers['prefs-worker'].overriddenByPrefs, undefined);
     codexCall(['swarm', 'status', '--swarm', codexSwarm]);
@@ -1455,6 +1457,17 @@ async function testSwarmSidecarContract() {
       assert.equal(running.activityText, running.currentTask);
       assert.equal(active.delegationFlow.find(a => a.id === 'fallback').task, 'old fallback assignment');
 
+      const old = now - 25 * 60_000;
+      Object.assign(swarm.workers.running, { startedAt: old, updatedAt: old, pid: 2147483647,
+        childPid: process.pid, effectiveTimeoutSec: 1800, lastActivity: 'Running tool', lastActivityAt: now });
+      writeFileSync(statePath, JSON.stringify(swarm));
+      const projected = async () => (await status()).displayedAgents.find(a => a.id === 'running');
+      assert.equal((await projected()).status, 'running');
+      assert.match((await projected()).activityText, /^Running tool/);
+      swarm.workers.running.effectiveTimeoutSec = 1200;
+      swarm.workers.running.updatedAt = now;
+      writeFileSync(statePath, JSON.stringify(swarm));
+      assert.notEqual((await projected()).status, 'running', 'recent updates cannot extend the wall deadline');
       swarm.workers.running.state = 'waiting';
       writeFileSync(statePath, JSON.stringify(swarm));
       const inactive = await status();
@@ -1589,10 +1602,12 @@ async function testSwarmSidecarContract() {
         { runKey: 'run-a', id: 'single', title: 'Task A', conversationId: 'conv-single', pid: process.pid, status: 'running', startedAt: now - 2000, updatedAt: now, usage: { totalTokens: 0 } },
         { runKey: 'run-b', id: 'single', title: 'Task B', conversationId: 'conv-single', pid: process.pid, status: 'running', startedAt: now - 1000, updatedAt: now, usage: { totalTokens: 0 } }
       ];
+      Object.assign(singleTasks[0], { startedAt: old, updatedAt: old, effectiveTimeoutSec: 1800 });
       writeFileSync(join(singleHome, `${engine}-worker-state.json`), JSON.stringify({ tasks: singleTasks }));
       const singleStatus = engine === 'codex'
         ? await codex.getStatus({ conversationId: 'conv-single' }, { codexHome: singleHome, appDataDirs: [] })
         : await getStatus({ conversationId: 'conv-single' }, { dshHome: singleHome, appDataDirs: [], apiKey: null });
+      assert.equal(singleStatus.displayedAgents.find(a => a.id === 'run-a')?.status, 'running');
       assert.deepEqual(new Set(singleStatus.displayedAgents.map(a => a.id)), new Set(['run-a', 'run-b']), `${engine}: concurrent singles have distinct ids`);
       console.log(`  [PASS] ${engine}: history, flow, recent posts and sidebar interactions`);
     }
@@ -2066,8 +2081,9 @@ async function testSwarmAddWakeContracts() {
       const home = join(tmp, 'home'), fake = join(tmp, 'contract-worker');
       writeFileSync(fake, `#!/usr/bin/env node
 const codex = process.env.CONTRACT_ENGINE === 'codex';
+const turns = Number(process.env.CONTRACT_TURNS || (process.argv.includes('resume') ? 2 : 1));
 const usage = codex
-  ? { input_tokens: 100, cached_input_tokens: 40, output_tokens: 20 }
+  ? { input_tokens: 100 * turns, cached_input_tokens: 40 * turns, output_tokens: 20 * turns }
   : { inputTokens: 100, outputTokens: 20, cacheReadTokens: 40, totalTokens: 120 };
 console.log(JSON.stringify(codex ? { type: 'thread.started', thread_id: 'contract-session' } : { type: 'session', sessionId: 'contract-session' }));
 console.log(JSON.stringify(codex ? { type: 'turn.completed', usage } : { type: 'status', phase: 'step_end', usage }));
@@ -2144,7 +2160,7 @@ process.exit(Number(process.env.CONTRACT_EXIT || 0));
       assert.ok(wake1.stdout.includes(renderedUsage), `${engine}: wake header reports the current run: ${wake1.stdout}`);
       assert.equal(boardHeadline('usage'), 'status: PASS | scope: PASS | gate: eligible');
 
-      const wake2 = wake('usage');
+      const wake2 = wake('usage', { CONTRACT_TURNS: '3' });
       ok(wake2);
       w = state().usage;
       assert.equal(w.runAttempt, 3);
@@ -2152,6 +2168,32 @@ process.exit(Number(process.env.CONTRACT_EXIT || 0));
       assert.deepEqual(w.usage, usageFor(engine, 3), `${engine}: second wake keeps accumulating`);
       assert.match(w.outputPath, /-a3\.md$/);
       assert.equal(boardHeadline('usage'), 'status: PASS | scope: PASS | gate: eligible');
+
+      if (engine === 'codex') {
+        assert.deepEqual(w.sessionUsage, usageFor(engine, 3));
+        assert.deepEqual(w.attemptUsage, usageFor(engine, 1));
+        ok(wake('usage', { CONTRACT_TURNS: '3' }));
+        assert.deepEqual(state().usage.usage, usageFor(engine, 3));
+        assert.deepEqual(state().usage.attemptUsage, usageFor(engine, 0));
+        assert.equal(state().usage.usageAvailable, true);
+        ok(call(['swarm', 'wake', '--swarm', sid, '--name', 'usage', '--fresh', '-m', 'Restart']));
+        assert.deepEqual(state().usage.sessionUsage, usageFor(engine, 1));
+        assert.deepEqual(state().usage.usage, usageFor(engine, 4));
+        for (const baseline of [usageFor(engine, 3), undefined]) {
+          const data = JSON.parse(readFileSync(sf, 'utf8'));
+          data.workers.usage.sessionUsage = baseline;
+          writeFileSync(sf, JSON.stringify(data));
+          const uncertain = wake('usage');
+          ok(uncertain);
+          assert.match(uncertain.stdout, /usage unavailable/);
+          const current = state().usage;
+          assert.equal(current.usageAvailable, false);
+          assert.equal(current.usageUncertain, true);
+          assert.equal(current.attemptUsage, null);
+          assert.deepEqual(current.usage, usageFor(engine, 4));
+          assert.deepEqual(current.sessionUsage, usageFor(engine, 2));
+        }
+      }
 
       // Real sidecar projection: the board headline is the first structured status line.
       const sidecar = await import(main);
@@ -2164,6 +2206,18 @@ process.exit(Number(process.env.CONTRACT_EXIT || 0));
       assert.equal(usagePost.summary, 'status: PASS | scope: PASS | gate: eligible');
       assert.equal(usagePost.hasMore, true);
       assert.equal(view.displayedAgents.find(agent => agent.id === 'usage')?.lastReport, 'status: PASS | scope: PASS | gate: eligible');
+
+      if (engine === 'codex') {
+        const single = ['single', '--cwd', repo, '--conversation', 'single-usage'];
+        ok(call([...single, '-'], 'Start.'));
+        ok(call([...single, '--resume', '-'], 'Continue.'));
+        const [first, second] = JSON.parse(readFileSync(join(home, 'codex-worker-state.json'), 'utf8')).tasks;
+        assert.equal(second.executionId, first.executionId);
+        assert.equal(second.runAttempt, 2);
+        assert.deepEqual(second.attemptUsage, usageFor(engine, 1));
+        assert.deepEqual(second.usage, usageFor(engine, 2));
+        assert.deepEqual(second.sessionUsage, usageFor(engine, 2));
+      }
 
       // add on an existing name starts a fresh execution with per-run usage again.
       const readd = add('usage');
@@ -2230,8 +2284,10 @@ process.exit(Number(process.env.CONTRACT_EXIT || 0));
       // Missing and killed workers fail the wake without creating state.
       const ghost = wake('ghost');
       assert.equal(ghost.code, 1);
-      assert.match(ghost.stdout, /### \[FAIL\(1\)\] @ghost /);
-      assert.match(ghost.stdout, /Output-Error: output unavailable/);
+      if (engine === 'dsh') {
+        assert.match(ghost.stdout, /### \[FAIL\(1\)\] @ghost /);
+        assert.match(ghost.stdout, /Output-Error: output unavailable/);
+      } else assert.doesNotMatch(ghost.stdout, /Swarm Wake/);
       assert.match(ghost.stdout, /Worker @ghost not found or already killed\./);
       assert.equal(state().ghost, undefined);
       ok(call(['swarm', 'kill', '--swarm', sid, '--name', 'failed']));
@@ -2297,12 +2353,20 @@ console.log(JSON.stringify(codex ? { type: 'item.completed', item: { type: 'agen
         assert.equal(r.code, 0, engine + ': ' + r.stdout + r.stderr);
         return JSON.parse(readFileSync(capture, 'utf8'));
       };
-      const single = call(['single', '--cwd', repo, '-'], 'Find the source.');
-      assert.match(single.prompt, /Find the source\./);
-      assert.match(single.prompt, /Only if a structured receipt/);
+      const task = 'Find the source.\n- Check this example:\n```js\nconst id = 1;\n```';
+      const single = call(['single', '--cwd', repo, '-'], task);
+      assert.ok(single.prompt.includes(task + '\n\n--- Execution ---\n'));
+      const [execution, reporting] = single.prompt.split('\n\n--- Reporting ---\n');
+      assert.doesNotMatch(execution, /checks_not_run|PASS requires evidence/);
+      assert.match(reporting, /answer directly without a receipt[\s\S]+Only if a structured receipt[\s\S]+PASS requires evidence[\s\S]+checks_not_run/);
       assert.doesNotMatch(single.prompt, /Shared board:/);
       if (engine === 'codex') assert.ok(!single.args.includes('-p') && !single.args.includes('-m'));
 
+      if (engine === 'codex') {
+        assert.deepEqual(codexConfig(single.args, 'approval_policy'), ['approval_policy="never"']);
+        const inherited = call(['single', '--cwd', repo, '--approval-policy', 'inherit', '-'], task);
+        assert.deepEqual(codexConfig(inherited.args, 'approval_policy'), []);
+      }
       const order = { name: 'one', brief: 'Scope: keep.txt only. Acceptance: replay. ' + env.FIXTURE_SECRET };
       const initial = call(['swarm', 'run', '--swarm', 'test', '--cwd', repo, '--goal', 'overall-marker'], JSON.stringify([order]));
       const file = join(home, 'swarms', 'test', 'swarm.json');
@@ -2317,6 +2381,7 @@ console.log(JSON.stringify(codex ? { type: 'item.completed', item: { type: 'agen
       const args = ['swarm', 'wake', '--swarm', 'test', '--name', 'one'];
       const resumed = call([...args, '-m', 'Preserve JSON.'], undefined, 'required: replay');
       assert.ok(resumed.args.includes('prior-id'));
+      if (engine === 'codex') assert.deepEqual(codexConfig(resumed.args, 'approval_policy'), ['approval_policy="never"']);
       assert.doesNotMatch(resumed.prompt, /keep\.txt only|overall-marker/);
       const worker = state().workers.one;
       assert.equal(worker.receiptOutcome, 'partial');
@@ -2326,6 +2391,9 @@ console.log(JSON.stringify(codex ? { type: 'item.completed', item: { type: 'agen
       writeFileSync(join(home, 'swarms', 'test', 'board.md'), 'untrusted-board-marker');
       const fresh = call([...args, '--fresh', '-m', 'Now verify.']);
       assert.ok(!fresh.args.includes('prior-id'));
+      const evidence = JSON.parse(fresh.prompt.split('Prior evidence ')[1].split('): ')[1].split('\n')[0]);
+      assert.equal(evidence.attempt, 2);
+      assert.equal(evidence.state, worker.state);
       for (const part of ['overall-marker', 'keep.txt only', 'Acceptance: replay', 'Preserve JSON.', 'required: replay', 'Now verify.']) {
         assert.equal(fresh.prompt.split(part).length, 2, part);
       }
@@ -2339,6 +2407,58 @@ console.log(JSON.stringify(codex ? { type: 'item.completed', item: { type: 'agen
       assert.match(lost.prompt, /Context incomplete/);
       assert.doesNotMatch(lost.prompt, /keep\.txt only|untrusted-board-marker/);
       const mod = await import(`../plugins/${engine}-worker/lib/worker-prompt.mjs`);
+      const requested = mod.singlePrompt('- Report with a structured receipt.');
+      assert.match(requested, /receipt\.\n\n--- Execution ---[\s\S]+status: PASS \| PARTIAL \| BLOCKED/);
+      assert.doesNotMatch(initial.prompt, /answer directly without a receipt/);
+
+      const prior = (receipt, outputPath = 'reports/result.md') => {
+        const prompt = mod.swarmPrompt({ data: {}, boardFile: 'board.md' }, {
+          name: 'one', cwd: repo, receiptOutcome: 'partial', taskContext: mod.initialContext('Keep scope.'),
+          receipt, outputPath, runAttempt: 7, state: 'failed', timeoutReason: 'idle',
+          completionSnapshot: { patchSha256: 'a'.repeat(64), baseSha: 'b'.repeat(40) },
+          diffStat: 'file | 1+\n'.repeat(100) + '100 files changed', lastActivity: 'Running Bearer dummy-value'
+        }, 'Continue.', true);
+        const raw = prompt.split('\n').find(line => line.startsWith('Prior evidence ')).split('): ')[1];
+        assert.ok(raw.length <= 2048);
+        assert.ok(!raw.includes('dummy-value'));
+        return JSON.parse(raw);
+      };
+      const small = { blockers: ['offline'], checksFailed: ['unit'], checksNotRun: ['optional: UI', 'required: replay'] };
+      const fallback = prior(null, 'out/' + 'x'.repeat(3000));
+      assert.match(fallback.diffStat, /^100 files changed/);
+      assert.match(fallback.lastActivity, /Running Bearer REDACTED/);
+      assert.equal(fallback.attempt, 7);
+      assert.equal(fallback.state, 'failed');
+      assert.equal(fallback.timeoutReason, 'idle');
+      assert.equal(fallback.patchSha256, 'a'.repeat(64));
+      assert.equal(fallback.baseSha, 'b'.repeat(40));
+      const complete = prior(small);
+      assert.equal(complete.diffStat, undefined);
+      assert.equal(complete.lastActivity, undefined);
+      assert.equal(complete.truncated, undefined);
+      assert.deepEqual(complete.skipped, ['required: replay', 'optional: UI']);
+      const many = Array.from({ length: 100 }, (_, i) => 'src/components/feature-' + i + '.js');
+      const large = prior({ ...small, changedFiles: many, checksPassed: many });
+      assert.equal(large.truncated, true);
+      assert.equal(large.outcome, 'partial');
+      assert.deepEqual(large.blockers, small.blockers);
+      assert.deepEqual(large.failed, small.checksFailed);
+      assert.deepEqual(large.skipped, complete.skipped);
+      assert.equal(large.output, 'reports/result.md');
+      for (const k of ['changed', 'passed']) assert.equal(large.omitted[k] + large[k].length, many.length);
+      const long = '😀"\n\\\u0000'.repeat(1000);
+      const extreme = prior({
+        blockers: ['Bearer dummy-value' + long, 'second'], checksFailed: ['unit ' + long],
+        checksNotRun: [...many, 'required: replay ' + long]
+      }, 'out/' + long);
+      assert.match(extreme.blockers[0], /^Bearer REDACTED.*…$/s);
+      assert.match(extreme.failed[0], /^unit /);
+      assert.match(extreme.skipped[0], /^required: replay /);
+      assert.match(extreme.output, /^out\//);
+      assert.equal(extreme.omitted.skipped + extreme.skipped.length, many.length + 1);
+      for (const text of [extreme.output, extreme.blockers[0], extreme.failed[0], extreme.skipped[0]]) {
+        assert.doesNotMatch(text, /[\uD800-\uDFFF]/u);
+      }
       const bounded = mod.nextContext(mod.initialContext('Scope.'), 'x'.repeat(8193));
       assert.equal(bounded.incomplete, true);
       assert.deepEqual(bounded.updates, []);
@@ -2348,6 +2468,230 @@ console.log(JSON.stringify(codex ? { type: 'item.completed', item: { type: 'agen
     }
   }
   console.log('[PASS] Single, resumed, fresh and legacy prompt delivery and required-check gates (both engines)');
+}
+
+// Executed as a standalone CLI inside a disposable repository.
+function lifecycleFixture() {
+  const fs = require('node:fs');
+  const { ENGINE, MODE, MARKER } = process.env;
+  const codex = ENGINE === 'codex';
+  const emit = event => console.log(JSON.stringify(event));
+  const message = text => emit(codex ? { type: 'item.completed', item: { type: 'agent_message', text } } : { type: 'final', text });
+  const pass = 'status: PASS\nscope_compliance: PASS\nchecks_passed: [unit]';
+  emit(codex ? { type: 'thread.started', thread_id: 'life-session' } : { type: 'session', sessionId: 'life-session' });
+  if (!MODE) {
+    if (codex) emit({ type: 'turn.completed', usage: { input_tokens: 80, output_tokens: 20 } });
+    message(pass);
+    return;
+  }
+  // Bound even an orphaned fixture if the dispatcher under test breaks.
+  setTimeout(() => process.exit(9), 20000);
+  if (MODE === 'idle') {
+    for (const text of ['evicted-marker', pass, 'middle-marker Bearer hidden-value ' + 'x'.repeat(2000), 'still busy Bearer hidden-value']) message(text);
+    setInterval(() => { console.log('{"type":"noise"}'); console.error('noise'); }, 100);
+    return;
+  }
+  if (MODE === 'tree') {
+    const script = "process.on('SIGTERM', () => require('node:fs').writeFileSync(process.env.MARKER + '.term', 'yes'));" +
+      "require('node:fs').writeFileSync(process.env.MARKER, String(process.pid)); setTimeout(() => {}, 20000)";
+    require('node:child_process').spawn(process.execPath, ['-e', script], { stdio: 'ignore' });
+  }
+  const command = 'private-argument Bearer hidden-value';
+  setInterval(() => emit(codex
+    ? { type: 'item.started', item: { type: 'command_execution', id: 'one', command } }
+    : { type: 'tool_start', args: command }), 100);
+}
+
+async function testLifecycle(engine, dispatch) {
+  const tmp = mkdtempSync(join(tmpdir(), 'lifecycle-' + engine + '-'));
+  const codex = engine === 'codex', prefix = engine.toUpperCase() + '_WORKER_';
+  const home = join(tmp, 'home'), fake = join(tmp, 'fixture.cjs'), marker = join(tmp, 'grandchild');
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const until = async (check, label) => {
+    const end = Date.now() + 8000;
+    while (!check()) {
+      assert.ok(Date.now() < end, engine + ' waiting for ' + label);
+      await sleep(50);
+    }
+  };
+  const dead = pid => {
+    try { process.kill(pid, 0); return false; }
+    catch (e) { if (e.code === 'ESRCH') return true; throw e; }
+  };
+  try {
+    const { repo } = initTempGitRepo(tmp);
+    writeFileSync(fake, '#!/usr/bin/env node\n(' + lifecycleFixture.toString() + ')();\n', { mode: 0o755 });
+    const env = { HOME: home, CODEX_HOME: home, DSH_HOME: home, CODEX_BIN: fake, DSH_BIN: fake,
+      ENGINE: engine, MODE: '', MARKER: marker, [prefix + 'TIMEOUT']: undefined, [prefix + 'IDLE_TIMEOUT']: undefined };
+    const call = (args, extra = {}, input = '') => run(process.execPath, [dispatch, ...args], { cwd: repo, env: { ...env, ...extra }, input });
+    const ok = r => assert.equal(r.code, 0, engine + ' ' + r.stdout + r.stderr);
+    const swarm = (action, ...args) => ['swarm', action, '--swarm', 'life', ...args];
+    const file = join(tmp, 'input file.json'), dir = join(home, 'swarms', 'life'), sf = join(dir, 'swarm.json');
+    const raw = () => readFileSync(sf, 'utf8');
+    const worker = () => JSON.parse(raw()).workers.live;
+    const patch = fields => {
+      const data = JSON.parse(raw());
+      Object.assign(data.workers.live, fields);
+      writeFileSync(sf, JSON.stringify(data));
+    };
+    const spec = { name: 'live', brief: 'Exercise lifecycle', workspace: 'share' };
+    const limits = (w, wall, idle) => assert.deepEqual([w.effectiveTimeoutSec, w.effectiveIdleTimeoutSec], [wall, idle]);
+    writeFileSync(file, JSON.stringify([spec]));
+    ok(call(swarm('run', '--cwd', repo, '--file', file)));
+    limits(worker(), codex ? 1800 : 300, 0);
+    const overrides = { [prefix + 'TIMEOUT']: '70', [prefix + 'IDLE_TIMEOUT']: '12' };
+    writeFileSync(file, JSON.stringify([{ ...spec, workspace: 'inherit', name: 'env' }]));
+    ok(call(swarm('add', '--file', file), overrides));
+    limits(JSON.parse(raw()).workers.env, 70, 12);
+    const target = { name: 'live', message: 'Resume' };
+    writeFileSync(file, JSON.stringify([{ ...target, timeout: 40, idleTimeout: 0 }]));
+    ok(call(swarm('wake', '--file', file, '--timeout', '50', '--idle-timeout', '8'), overrides));
+    limits(worker(), 40, 0);
+    const wake = swarm('wake', '--name', 'live', '-m', 'Continue');
+    ok(call([...wake, '--timeout', '50', '--idle-timeout', '8'], overrides));
+    limits(worker(), 50, 8);
+    const before = raw();
+    for (const action of ['add', 'run', 'wake']) {
+      for (const conflict of [['--file', file, file], [file, '--file', file], ['--message', 'x', '--file', file], ['--file', file, '-m', 'x']]) {
+        const r = call(swarm(action, ...conflict));
+        assert.notEqual(r.code, 0);
+        assert.match(r.stderr, /input|source|--file/i);
+      }
+    }
+    for (const args of [['--timeout', '0'], ['--idle-timeout', '-1'], ['--idle-timeout', '0.5'],
+      ...(codex ? [['--approval-policy', 'sometimes']] : [])]) {
+      assert.notEqual(call([...wake, ...args]).code, 0);
+    }
+    for (const fields of [{ timeout: 0 }, { idleTimeout: -1 }]) {
+      assert.notEqual(call(swarm('wake', '-'), {}, JSON.stringify([{ ...target, ...fields }])).code, 0);
+    }
+    const duplicate = call(swarm('wake', '-'), {}, JSON.stringify([target, target]));
+    assert.match(duplicate.stderr, /duplicate wake/i);
+    assert.notEqual(duplicate.code, 0);
+    for (const args of [[], ['--name', 'live', '--all']]) assert.equal(call(swarm('kill', ...args)).code, 2);
+    assert.equal(raw(), before);
+    const gone = 2147483647;
+    assert.ok(dead(gone));
+    for (const [pid, childPid] of [[process.pid, gone], [gone, process.pid]]) {
+      patch({ state: 'working', pid, childPid });
+      assert.notEqual(call(wake).code, 0);
+      const killed = call(swarm('kill', '--name', 'live', '--force'));
+      assert.notEqual(killed.code, 0);
+      assert.match(killed.stdout + killed.stderr, /active|ownership/i);
+      assert.equal(worker().state, 'working');
+      assert.ok(existsSync(worker().worktreePath));
+    }
+    patch({ pid: gone, childPid: gone });
+    const stale = raw(), previous = worker();
+    assert.match(call(swarm('status')).stdout, /@live \[interrupted \(stale pid\)\]/);
+    assert.equal(raw(), stale);
+    console.log('  [PASS] ' + engine + ': file inputs, timeout precedence, kill safety and read-only stale status');
+
+    if (process.platform !== 'win32') {
+      for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+        const child = spawn(process.execPath, [dispatch, ...wake, '--timeout', '15', '--idle-timeout', '2'],
+          { cwd: repo, env: { ...process.env, ...env, MODE: 'active' }, stdio: ['ignore', 'pipe', 'pipe'] });
+        let logs = '';
+        for (const pipe of [child.stdout, child.stderr]) pipe.on('data', chunk => { logs += chunk; });
+        const done = new Promise(resolve => child.once('close', resolve));
+        try {
+          await until(() => worker().pid === child.pid && worker().childPid && worker().lastActivityAt, 'live PID');
+          const live = worker();
+          assert.equal(live.processGroupId, live.childPid);
+          assert.equal(live.previousInterruption.reason, 'stale_pid');
+          assert.equal(live.previousInterruption.runAttempt, previous.runAttempt);
+          if (signal === 'SIGINT') {
+            assert.equal(live.runAttempt, previous.runAttempt + 1);
+            const concurrent = call(wake);
+            assert.notEqual(concurrent.code, 0);
+            assert.match(concurrent.stderr, /active|changed/i);
+            assert.equal(worker().runAttempt, live.runAttempt);
+            await until(() => /Running (command|tool)/.test(worker().lastActivity), 'throttled progress');
+            const updated = worker();
+            if (codex) {
+              assert.equal(updated.activeCommandCount, 1);
+              assert.ok(updated.commandStartedAt > 0);
+            }
+            await sleep(350);
+            assert.equal(worker().updatedAt, updated.updatedAt, 'burst events should coalesce');
+            const status = call(swarm('status'));
+            ok(status);
+            assert.match(status.stdout, /@live \[working\].*last activity \d+s ago.*Running (command|tool)/);
+            assert.doesNotMatch(raw() + status.stdout, /private-argument|hidden-value/);
+          }
+          child.kill(signal);
+          assert.equal(await done, code, logs);
+          await until(() => dead(live.childPid), 'worker shutdown');
+          const stopped = worker();
+          assert.equal(stopped.state, 'interrupted');
+          assert.equal(stopped.timedOut, false);
+          assert.equal(stopped.exitCode, code);
+          assert.equal(stopped.landEligible, false);
+          if (codex) {
+            assert.equal(stopped.usageAvailable, false);
+            assert.deepEqual(stopped.usage, previous.usage);
+            assert.deepEqual(stopped.sessionUsage, previous.sessionUsage);
+          }
+        } finally {
+          if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM');
+          await done;
+        }
+      }
+      // Replace the attempt between two progress flushes. Neither queued
+      // progress nor the final write may resurrect the older execution.
+      const attempt = worker().runAttempt;
+      const old = runAsync(process.execPath, [dispatch, ...wake, '--timeout', '5'], { cwd: repo, env: { ...env, MODE: 'active' } });
+      try {
+        await until(() => worker().runAttempt === attempt + 1 && worker().lastActivityAt, 'first flush');
+        patch({ runAttempt: attempt + 2, lastActivity: 'replacement' });
+        await sleep(3400);
+        assert.equal(worker().lastActivity, 'replacement');
+        assert.notEqual((await old).code, 0);
+        assert.equal(worker().lastActivity, 'replacement');
+      } finally { await old; }
+      console.log('  [PASS] ' + engine + ': stale recovery, concurrent wake, guarded progress and interruption');
+
+      const tree = call(['single', '--cwd', repo, '--timeout', '2', '--idle-timeout', '1', '-'], { MODE: 'tree' }, 'Run');
+      assert.equal(tree.code, 124, tree.stdout + tree.stderr);
+      assert.match(tree.stderr, /\(wall\)/);
+      assert.ok(existsSync(marker + '.term'), 'grandchild should receive SIGTERM');
+      const grandchild = Number(readFileSync(marker, 'utf8'));
+      await until(() => dead(grandchild), 'SIGKILL of TERM-resistant grandchild');
+      const task = JSON.parse(readFileSync(join(home, engine + '-worker-state.json'), 'utf8')).tasks.at(-1);
+      assert.equal(task.status, 'timeout');
+      assert.equal(task.timeoutReason, 'wall');
+      assert.equal(task.processGroupId, task.childPid);
+      console.log('  [PASS] ' + engine + ': wall deadline and POSIX process group escalation');
+    }
+    const idle = call([...wake, '--timeout', '8', '--idle-timeout', '1'], { MODE: 'idle' });
+    assert.equal(idle.code, 1, idle.stdout + idle.stderr);
+    assert.match(idle.stdout, /FAIL\(124\)/);
+    const timed = worker();
+    assert.equal(timed.exitCode, 124);
+    assert.equal(timed.timeoutReason, 'idle');
+    assert.equal(timed.timedOut, true);
+    assert.equal(timed.receiptOutcome, 'missing');
+    assert.equal(timed.landEligible, false);
+    assert.ok(timed.landBlockReasons.includes('worker_not_waiting'));
+    const output = readFileSync(timed.outputPath, 'utf8');
+    assert.equal(output, 'still busy Bearer REDACTED');
+    assert.doesNotMatch(raw() + idle.stdout + idle.stderr, /hidden-value|evicted-marker/);
+    assert.ok(idle.stdout.length <= 8000);
+    const diag = idle.stdout.slice(idle.stdout.indexOf(codex ? 'Timeout (idle)' : '[dsh-worker] timed out (idle)')).trimEnd();
+    assert.ok(diag.length <= 1500);
+    assert.match(diag, /\(idle\).*last activity/is);
+    assert.match(diag, /sessionId: life-session/);
+    assert.match(diag, /swarm wake/);
+    assert.match(diag, /still busy Bearer REDACTED/);
+    if (codex) {
+      const recent = diag.split('\n').filter(line => line.startsWith('  > '));
+      assert.equal(recent.length, 3);
+      assert.ok(recent.every(line => line.length <= 504));
+      assert.match(diag, /status: PASS.*middle-marker Bearer REDACTED/s);
+    }
+    assert.doesNotMatch(readFileSync(join(dir, 'board.md'), 'utf8'), /middle-marker|still busy|life-session|\(idle\)/);
+    console.log('  [PASS] ' + engine + ': idle timeout, redacted diagnostics and receipt isolation');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
 async function main() {
@@ -2364,6 +2708,8 @@ async function main() {
   }
 
   await testWorkerPromptDelivery();
+  await testLifecycle('codex', CODEX_DISPATCH);
+  await testLifecycle('dsh', DSH_DISPATCH);
   await testPhaseTwoOutputs();
   await testSwarmAddWakeContracts();
   await testReceiptAndLandingGate();

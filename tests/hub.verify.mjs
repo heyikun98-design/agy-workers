@@ -118,7 +118,7 @@ try {
   });
   assert.equal(updated.update.available, true);
   assert.equal(updated.update.latestVersion, '9.9.9');
-  assert.equal(updated.update.currentVersion, '0.3.0-beta.2');
+  assert.equal(updated.update.currentVersion, '0.3.0-beta.3');
   assert.equal(updated.update.releaseUrl, 'https://example.com/releases/9.9.9');
   assert.equal(updated.update.updateCommand, 'git pull && bash scripts/install.sh --copy');
   assert.equal('update' in updated.backends.codex, false);

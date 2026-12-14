@@ -397,13 +397,18 @@ export async function getStatus(query = {}, options = {}) {
     getUpdateStatus(PLUGIN_ROOT, updateCheck).catch(() => null)
   ]);
   const swarmUpdated = timestamp(swarmInfo?.data?.updatedAt);
-  const isRunning = t => t.status === 'running' && isPidAlive(t.pid) && now - timestamp(t.updatedAt || t.startedAt) <= 15 * 60_000;
+  const isLive = task => {
+    const start = timestamp(task.startedAt || task.updatedAt);
+    const lifetime = task.effectiveTimeoutSec > 0 ? task.effectiveTimeoutSec * 1000 : 20 * 60_000;
+    return now <= start + lifetime && (isPidAlive(task.pid) || isPidAlive(task.childPid));
+  };
+  const isRunning = t => t.status === 'running' && isLive(t);
   const latestSingle = tasks.slice().sort((a, b) => timestamp(b.updatedAt || b.finishedAt || b.startedAt) - timestamp(a.updatedAt || a.finishedAt || a.startedAt))[0];
   const runningSingles = tasks.filter(isRunning).sort((a, b) => timestamp(b.updatedAt || b.startedAt) - timestamp(a.updatedAt || a.startedAt));
   const runningSingle = runningSingles[0];
   const selectedSingle = runningSingle || latestSingle;
   const singleUpdated = timestamp(selectedSingle?.updatedAt || selectedSingle?.finishedAt || selectedSingle?.startedAt);
-  const swarmRunning = Object.values(swarmInfo?.data?.workers || {}).some(w => w.state === 'working' && Number.isInteger(w.pid) && isPidAlive(w.pid) && now - timestamp(w.updatedAt || w.startedAt) <= 15 * 60_000);
+  const swarmRunning = Object.values(swarmInfo?.data?.workers || {}).some(w => w.state === 'working' && isLive(w));
 
   let swarmMeta = null;
   let boardPosts = [];
@@ -419,8 +424,7 @@ export async function getStatus(query = {}, options = {}) {
     boardPosts = swarmInfo.boardPosts;
     allBoardPosts = swarmInfo.allBoardPosts;
     const workers = Object.values(swarmInfo.data.workers || {}).map((w) => {
-      const stale = w.state === 'working' && now - timestamp(w.updatedAt || w.startedAt) > 15 * 60_000;
-      const running = w.state === 'working' && !stale && Number.isInteger(w.pid) && isPidAlive(w.pid);
+      const running = w.state === 'working' && isLive(w);
       const activity = swarmInfo.activity[w.name] || {};
       return {
         id: w.name,
@@ -439,7 +443,9 @@ export async function getStatus(query = {}, options = {}) {
         dispatchedBy: activity.dispatchedBy || 'coordinator',
         currentTask: activity.currentTask || '',
         lastReport: activity.lastReport || '',
-        activityText: running ? (activity.currentTask || activity.lastReport || '') : (activity.lastReport || activity.currentTask || '')
+        lastActivity: w.lastActivity,
+        lastActivityAt: w.lastActivityAt,
+        activityText: running ? (w.lastActivity || activity.currentTask || activity.lastReport || '') : (activity.lastReport || activity.currentTask || '')
       };
     });
     delegationFlow = workers.map(w => ({ id: w.id, name: w.title, from: w.dispatchedBy, status: w.status, task: w.currentTask })).sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'));
@@ -456,7 +462,7 @@ export async function getStatus(query = {}, options = {}) {
         id: t.runKey || t.sessionId || t.id,
         status: running ? 'running' : (t.status === 'running' ? 'waiting' : t.status),
         dispatchedBy: 'coordinator',
-        activityText: String(t.title || '').slice(0, 96)
+        activityText: (running && t.lastActivity) || String(t.title || '').slice(0, 96)
       };
     });
   }

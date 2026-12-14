@@ -16,9 +16,9 @@ const prefsApi = require('../../lib/prefs.cjs');
 const CODEX_HOME = process.env.CODEX_HOME || join(homedir(), '.codex');
 
 function isPidAlive(pid) {
-  if (!pid || typeof pid !== 'number') return true;
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; }
-  catch (err) { return err?.code === 'EPERM'; }
+  catch (err) { return err?.code !== 'ESRCH'; }
 }
 
 function formatLocalTime(fullTime) {
@@ -188,7 +188,12 @@ function transcriptEvidence(conversationId, dirs = appDataDefaults()) {
 }
 function readJson(file, fallback) { try { return JSON.parse(readFileSync(file,'utf8')); } catch { return fallback; } }
 function timestamp(value) { if (typeof value === 'number') return value; return Date.parse(value || '') || 0; }
-function isRunning(task, now) { const updated=timestamp(task.updatedAt || task.startedAt); return task.status === 'running' && Number.isInteger(task.pid) && task.pid > 0 && isPidAlive(task.pid) && updated > 0 && now-updated < 20*60_000; }
+function isRunning(task, now) {
+  const start = timestamp(task.startedAt || task.updatedAt);
+  const timeout = task.effectiveTimeoutSec > 0 ? task.effectiveTimeoutSec * 1000 : 35 * 60_000;
+  return (task.status === 'running' || task.state === 'working') && start > 0 &&
+    now - start < timeout && (isPidAlive(task.pid) || isPidAlive(task.childPid));
+}
 function parseWorkspaces(value) {
   try { const a=typeof value==='string' ? JSON.parse(value) : value; return Array.isArray(a) ? a.map(v => { try { return v.startsWith('file:') ? fileURLToPath(v) : v; } catch { return ''; } }).filter(Boolean).map(v=>resolve(v)) : []; } catch { return []; }
 }
@@ -236,7 +241,14 @@ async function getStatus(query = {}, options = {}) {
   }).map(a=>({...a,id:a.sessionId || a.title,usage:{totalTokens:a.totalTokens}}));
   const singles=[...ownedTasks.map(t=>({...t,id:t.runKey || t.sessionId || t.id,status:isRunning(t,now)?'running':(t.status==='running'?'fail':t.status)})),...raw];
   singles.sort((a,b)=>timestamp(b.updatedAt || b.finishedAt || b.startedAt)-timestamp(a.updatedAt || a.finishedAt || a.startedAt));
-  const swarmViews=candidates.map(data=>({data, workers:Object.values(data.workers||{}).map(w=>{ const t=timestamp(w.updatedAt || w.startedAt); const running=w.state==='working' && t && now-t<20*60_000 && Number.isInteger(w.pid) && isPidAlive(w.pid); return {id:w.name,title:`@${w.name}`,profile:w.profile,model:w.model,reasoningEffort:w.reasoningEffort || '',sandbox:w.sandbox,workspace:w.workspace,status:running?'running':(w.state==='working'?'waiting':w.state),usage:w.usage,elapsedSec:w.elapsedSec,startedAt:w.startedAt,finishedAt:w.finishedAt || w.updatedAt}; })}));
+  const swarmViews = candidates.map(data => ({ data, workers: Object.values(data.workers || {}).map(w => ({
+    id: w.name, title: `@${w.name}`, profile: w.profile, model: w.model, reasoningEffort: w.reasoningEffort || '',
+    sandbox: w.sandbox, workspace: w.workspace, usage: w.usage, elapsedSec: w.elapsedSec,
+    status: isRunning(w, now) ? 'running' : w.state === 'working' ? 'interrupted' : w.state,
+    startedAt: w.startedAt, finishedAt: w.finishedAt || w.updatedAt,
+    lastActivity: w.lastActivity, lastActivityAt: w.lastActivityAt, activityKind: w.activityKind,
+    activeCommandCount: w.activeCommandCount, commandStartedAt: w.commandStartedAt
+  })) }));
   const liveSwarm=swarmViews[0]?.workers.some(w=>w.status==='running') ? swarmViews[0] : null;
   const liveSingle=singles.filter(t=>t.status==='running');
   let selected=liveSwarm || (!liveSingle.length ? swarmViews[0] : null);
@@ -249,8 +261,11 @@ async function getStatus(query = {}, options = {}) {
     const activity = workerIds.has(a.id) ? info?.activity.get(a.id) || {} : {};
     const currentTask = activity.currentTask || '';
     const lastReport = activity.lastReport || '';
+    const live = a.lastActivity && a.lastActivityAt
+      ? `${a.lastActivity} · ${Math.max(0, Math.floor((now - timestamp(a.lastActivityAt)) / 1000))}s ago`
+      : a.lastActivity;
     return { ...a, dispatchedBy: activity.dispatchedBy || 'coordinator', currentTask, lastReport,
-      activityText: (a.status === 'running' ? currentTask || lastReport : lastReport || currentTask) || (!workerIds.has(a.id) ? a.title || '' : '') };
+      activityText: (a.status === 'running' ? live || currentTask || lastReport : lastReport || currentTask) || (!workerIds.has(a.id) ? a.title || '' : '') };
   });
   const delegationFlow = displayedAgents.filter(a => workerIds.has(a.id)).map(a => ({ id:a.id, name:a.id, from:a.dispatchedBy, status:a.status, task:a.currentTask })).sort((a,b) => Number(b.status === 'running') - Number(a.status === 'running'));
   const runningCount=displayedAgents.filter(a=>a.status==='running').length;

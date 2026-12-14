@@ -76,7 +76,12 @@ const args = process.argv.slice(2);
 const flag = codex ? '--sandbox' : '--permission-mode';
 assert.ok(args.includes(flag));
 assert.equal(args[args.indexOf(flag) + 1], 'read-only');
-assert.equal(args[args.indexOf(codex ? '-a' : '--approval-policy') + 1], 'never');
+if (codex) {
+  assert.equal(args[0], 'exec');
+  assert.ok(args.some((a, i) => a === '-c' && args[i + 1] === 'approval_policy="never"'));
+} else {
+  assert.equal(args[args.indexOf('--approval-policy') + 1], 'never');
+}
 assert.ok(args.includes('--json'));
 assert.equal(args.at(-1), '-');
 if (codex) {
@@ -225,9 +230,9 @@ try {
   writeFileSync(updateCache, JSON.stringify({ checkedAt: Date.now(), latestVersion: '99.0.0', releaseUrl: 'https://example.test/release', source: 'release' }));
   const updateEnv = { ...override, AGY_WORKERS_NO_UPDATE_CHECK: '', AGY_WORKERS_UPDATE_CHECK: '1',
     AGY_WORKERS_CONFIG_DIR: join(root, 'update-config'), AGY_WORKERS_UPDATE_CACHE_FILE: updateCache };
-  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0 is available \(installed v0\.3\.0-beta\.2\)\. Run: git pull && bash scripts\/install\.sh --copy \(https:\/\/example\.test\/release\)/);
+  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0 is available \(installed v0\.3\.0-beta\.3\)\. Run: git pull && bash scripts\/install\.sh --copy \(https:\/\/example\.test\/release\)/);
   writeFileSync(updateCache, JSON.stringify({ checkedAt: Date.now(), latestVersion: '99.0.0-beta.1', releaseUrl: 'https://example.test/release', source: 'release' }));
-  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0-beta\.1 \(beta, optional\) is available \(installed v0\.3\.0-beta\.2\)\./);
+  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0-beta\.1 \(beta, optional\) is available \(installed v0\.3\.0-beta\.3\)\./);
   assert.doesNotMatch(run('doctor', [], 0, { ...updateEnv, AGY_WORKERS_NO_UPDATE_CHECK: '1' }), /INFO Update:/);
   assert.doesNotMatch(run('doctor', ['--no-update-check'], 0, updateEnv), /INFO Update:/);
   writeFileSync(join(override.AGY_PLUGINS_DIR, 'dsh-worker', 'plugin.json'), 'modified');

@@ -4,6 +4,16 @@ Notable changes to agy-workers are recorded here.
 
 ## [Unreleased]
 
+## [0.3.0-beta.3] - 2026-12-14
+
+- Validate the links and engine-specific Bash array examples in both dispatch references. Missing references and empty examples now fail the contract check.
+- Separate single-task execution and reporting instructions. Default to direct answers for ordinary questions and keep structured receipts available on request. Swarm still requires a receipt.
+- Keep prior evidence valid JSON within 2,048 UTF-16 code units. Reserve space for blockers, failures, required skips and output paths. Flag truncation and count omitted entries.
+- Upgrade timeout and lifecycle handling across Codex and DSH: raise Codex default wall deadline to `1800s` (DSH stays `300s`), add opt-in `--idle-timeout` (default `0`, with env/JSON precedence), add POSIX process-group cleanup (`SIGTERM` + 5s grace + `SIGKILL`), and handle dispatcher `SIGINT`/`SIGTERM` cleanly as `interrupted`.
+- Fix Codex same-session `resume` usage double-counting by tracking per-session cumulative baselines (`sessionUsage`) and preserving previous totals when an interrupted attempt produces no usage event.
+- Add throttled, redacted live progress fields to `swarm.json`, surface live activity and read-only `[interrupted (stale pid)]` status in `swarm status`, align Codex/DSH sidecar liveness with live PIDs and effective deadlines, and emit redacted multi-message timeout diagnostics without polluting receipt classification.
+- Harden Swarm lifecycle controls: atomic `wake` admission and stale-PID recovery, `--name` XOR `--all` validation on `swarm kill` while refusing to delete active worker worktrees (even with `--force`), `--file <path>` input alias on `add`/`run`/`wake`, enhanced `wake --fresh` `priorEvidence` (attempt, timeout reason, snapshot hash, diff/activity fallback), and Codex non-interactive `exec -c approval_policy="never"` (with `--approval-policy inherit` opt-out).
+
 ## [0.3.0-beta.2] - 2026-12-14
 
 - Include the configured Codex default profile in routing. Move command examples into plugin-local references and clarify authorization, independent tasks and the coordinator retry budget.

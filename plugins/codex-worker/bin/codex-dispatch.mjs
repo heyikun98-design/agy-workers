@@ -139,7 +139,101 @@ function detectNestedSeatbelt(sandbox) {
     ? { nested: true, detail } : { nested: false };
 }
 
-function runSingleCodex({
+const detached = process.platform !== 'win32';
+const running = new Set();
+let interrupted = 0;
+
+function listenForInterrupts() {
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    process.on(signal, () => {
+      interrupted ||= code;
+      process.exitCode = interrupted;
+      for (const stop of running) stop();
+    });
+  }
+}
+
+function seconds(value, option, min) {
+  const n = Number(value);
+  if (!['string', 'number'].includes(typeof value) || !/^\d+$/.test(String(value)) ||
+      !Number.isSafeInteger(n * 1000) || n < min) {
+    throw new Error(`${option} requires ${min ? 'positive' : 'non-negative'} integer seconds.`);
+  }
+  return n;
+}
+
+function limits(opts, spec = {}) {
+  const { timeout = opts.timeout ?? process.env.CODEX_WORKER_TIMEOUT ?? 1800,
+    idleTimeout = opts.idleTimeout ?? process.env.CODEX_WORKER_IDLE_TIMEOUT ?? 0 } = spec;
+  return {
+    effectiveTimeoutSec: seconds(timeout, '--timeout', 1),
+    effectiveIdleTimeoutSec: seconds(idleTimeout, '--idle-timeout', 0)
+  };
+}
+
+function policy(value) {
+  if (!['never', 'inherit'].includes(value)) throw new Error('--approval-policy requires never or inherit.');
+  return value;
+}
+
+function setInput(opts, file) {
+  if (!file || file.startsWith('--') || opts.inputFile !== undefined || opts.message !== undefined) throw new Error('Choose one input source: --file, positional file, - or --message.');
+  opts.inputFile = file;
+}
+
+function preview(text, limit = 160) {
+  return redactCredentials(String(text || '').replace(/[\p{Cc}\p{Cf}]/gu, ' ')).trim().slice(0, limit);
+}
+
+function diagnostic(result, hint, limit) {
+  const { timeoutReason, elapsedSec, messages, sessionId } = result;
+  const { lastActivityAt, lastActivity } = result.progress;
+  const activity = lastActivityAt ? `${ageSeconds(lastActivityAt)}s ago | ${lastActivity}` : 'none';
+  const header = redactCredentials(`Timeout (${timeoutReason}) after ${elapsedSec}s | last activity ${activity}\n${hint} | sessionId: ${preview(sessionId) || 'unavailable'}`);
+  const cap = Math.max(0, Math.min(1500, limit));
+  const size = Math.min(500, Math.max(0, Math.floor((cap - header.length) / (messages.length || 1)) - 4));
+  return [header, ...messages.map(m => `  > ${preview(m, size)}`)].join('\n').slice(0, cap);
+}
+
+function ageSeconds(at) { return Math.max(0, Math.floor((Date.now() - at) / 1000)); }
+
+// Thread counters are cumulative. A missing baseline cannot establish a delta.
+function recordAttempt(worker, result) {
+  const same = worker.sessionId && worker.sessionId === result.sessionId;
+  const baseline = same ? worker.sessionUsage : null;
+  const totals = result.usage;
+  let delta = totals;
+  if (same && totals) {
+    const entries = Object.entries(totals).map(([key, value]) => [key, value - baseline?.[key]]);
+    if (entries.every(([, n]) => Number.isSafeInteger(n) && n >= 0)) delta = Object.fromEntries(entries);
+    else { delta = null; worker.usageUncertain = true; }
+  }
+  worker.sessionUsage = totals || baseline;
+  worker.usage = delta ? addUsage(worker.usage, delta) : worker.usage;
+  worker.attemptUsage = result.usage = delta;
+  worker.usageAvailable = !!delta;
+  worker.sessionId = result.sessionId;
+  worker.timedOut = result.timedOut;
+  worker.timeoutReason = result.timeoutReason;
+  worker.exitCode = result.exitCode;
+  worker.updatedAt = Date.now();
+  if (result.progress) Object.assign(worker, result.progress);
+}
+
+function unstarted(sessionId, error = '', exitCode = interrupted || 1) {
+  return { ...classifyWorkerOutput(''), receiptOutcome: 'missing', exitCode, elapsedSec: '0.0',
+    stdout: '', stderrTail: redactCredentials(error), sessionId, usage: null, timedOut: false, interrupted: !!interrupted };
+}
+
+async function runSingleCodex(options) {
+  const { effectiveTimeoutSec, effectiveIdleTimeoutSec, sessionId = '' } = options;
+  let result;
+  try { result = interrupted ? unstarted(sessionId) : await launchCodex(options); }
+  catch (err) { result = unstarted(sessionId, err.message); }
+  return { ...result, effectiveTimeoutSec, effectiveIdleTimeoutSec };
+}
+
+function launchCodex({
   codexBin,
   profile = 'default',
   model = '',
@@ -150,23 +244,16 @@ function runSingleCodex({
   prompt,
   sessionId = '',
   skipGitCheck = false,
-  timeoutSec = 600,
+  effectiveTimeoutSec, effectiveIdleTimeoutSec, approvalPolicy,
   maxChars = 4000,
   label = 'task',
   onProgress = null
 }) {
   return new Promise((resolvePromise) => {
-    let useProfile;
-    let effort;
-    try {
-      useProfile = ensureProfileReadable(profile);
-      effort = normalizeEffort(reasoningEffort);
-    } catch (err) {
-      resolvePromise({ receipt: classifyWorkerOutput('').receipt, receiptOutcome: 'missing', blocked: false, blockedReason: undefined, exitCode: 1, elapsedSec: '0.0', stdout: '', stderrTail: redactCredentials(err.message || err), sessionId, usage: {}, timedOut: false });
-      return;
-    }
-
-    const args = ['-a', 'never', 'exec'];
+    const useProfile = ensureProfileReadable(profile);
+    const effort = normalizeEffort(reasoningEffort);
+    const args = ['exec'];
+    if (approvalPolicy !== 'inherit') args.push('-c', 'approval_policy="never"');
     if (useProfile) args.push('-p', profile);
     if (model) args.push('-m', model);
     if (effort) args.push('-c', `model_reasoning_effort=${effort}`);
@@ -185,53 +272,118 @@ function runSingleCodex({
       : `${headerLine}\n${trimmedPrompt}`;
 
     if (detectNestedSeatbelt(sandbox).nested) {
-      resolvePromise({ receipt: classifyWorkerOutput('sandbox-exec: sandbox_apply: Operation not permitted').receipt, receiptOutcome: 'blocked', exitCode: 71, elapsedSec: '0.0', stdout: '', stderrTail: 'Nested macOS Seatbelt sandbox detected (sandbox_apply: Operation not permitted). Refusing to weaken --sandbox ' + sandbox + ' to danger-full-access. Re-run outside the outer sandbox to preserve the requested permission boundary.', sessionId, usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 0 }, timedOut: false, blocked: true, blockedReason: 'nested_sandbox' });
+      resolvePromise({ receipt: classifyWorkerOutput('sandbox-exec: sandbox_apply: Operation not permitted').receipt, receiptOutcome: 'blocked', exitCode: 71, elapsedSec: '0.0', stdout: '', stderrTail: 'Nested macOS Seatbelt sandbox detected (sandbox_apply: Operation not permitted). Refusing to weaken --sandbox ' + sandbox + ' to danger-full-access. Re-run outside the outer sandbox to preserve the requested permission boundary.', sessionId, usage: null, timedOut: false, blocked: true, blockedReason: 'nested_sandbox' });
       return;
     }
     const startMs = Date.now();
-    const child = spawn(codexBin, args, { cwd, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(codexBin, args, { cwd, detached, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let lineBuf = '', stderr = '', resolvedSessionId = sessionId;
+    const agentMessages = [], commands = new Map();
+    let finalMessage = '';
+    const progress = { childPid: child.pid || null, processGroupId: detached ? child.pid || null : null, startedAt: startMs };
+    let usage = null, timeoutReason, stopping = false, closed = false, finished = false;
+    let timer, escalation, flushTimer, lastWrite = 0, closeCode, spawnFailed = false;
+    const wall = startMs + effectiveTimeoutSec * 1000;
+    let idle = Infinity;
 
-    let lineBuf = '';
-    let resolvedSessionId = sessionId || '';
-    let agentMessages = [];
-    const usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 0 };
-    let stderr = '';
-    let timedOut = false;
-
-    const timer = timeoutSec > 0
-      ? setTimeout(() => {
-          timedOut = true;
-          child.kill('SIGTERM');
-          setTimeout(() => child.kill('SIGKILL'), 3000).unref();
-        }, timeoutSec * 1000)
-      : null;
-
-    function handleJsonLine(line) {
-      const s = line.trim();
-      if (!s) return;
-      let ev;
-      try { ev = JSON.parse(s); } catch { return; }
-      if (ev.type === 'thread.started' && ev.thread_id) {
-        resolvedSessionId = ev.thread_id;
-        if (onProgress) onProgress({ sessionId: resolvedSessionId, usage: { ...usage } });
-      } else if (ev.type === 'item.completed' && ev.item?.type === 'agent_message' && typeof ev.item.text === 'string') {
-        agentMessages.push(ev.item.text);
-      } else if (ev.type === 'error' && ev.message) {
-        stderr += `\n[codex error] ${ev.message}\n`;
-      } else if (ev.type === 'turn.failed' && ev.error?.message) {
-        stderr += `\n[codex turn.failed] ${ev.error.message}\n`;
-      } else if (ev.type === 'turn.completed' && ev.usage) {
-        const inp = Number(ev.usage.input_tokens || 0);
-        const cached = Number(ev.usage.cached_input_tokens || 0);
-        const out = Number(ev.usage.output_tokens || 0);
-        usage.inputTokens += inp;
-        usage.cachedInputTokens += cached;
-        usage.outputTokens += out;
-        usage.totalTokens += inp + out;
-        if (onProgress) onProgress({ sessionId: resolvedSessionId, usage: { ...usage } });
+    function flush(immediate = false) {
+      clearTimeout(flushTimer);
+      const wait = lastWrite + 3000 - Date.now();
+      if (!immediate && wait > 0) {
+        flushTimer = setTimeout(flush, wait);
+        return;
+      }
+      lastWrite = Date.now();
+      try { onProgress({ ...progress, sessionId: resolvedSessionId, updatedAt: lastWrite }); }
+      catch (error) {
+        if (!error.message.startsWith('Timed out waiting for lock:')) stderr += '\nProgress write failed.';
+        flushTimer = setTimeout(flush, 3000);
       }
     }
 
+    function signalOwned(signal) {
+      if (!child.pid || (!detached && closed)) return false;
+      try { process.kill(detached ? -child.pid : child.pid, signal); return true; }
+      catch (error) {
+        if (error.code === 'ESRCH') return false;
+        stderr += `\nCannot signal worker (${error.code}).`;
+        return true;
+      }
+    }
+
+    function stop(reason) {
+      if (stopping || finished) return;
+      stopping = true;
+      timeoutReason = reason;
+      clearTimeout(timer);
+      if (signalOwned('SIGTERM')) {
+        // The leader may exit before a descendant that ignores SIGTERM.
+        escalation = setTimeout(() => {
+          signalOwned('SIGKILL');
+          escalation = null;
+          if (closed) finish();
+        }, 5000);
+      }
+    }
+
+    function checkDeadline() {
+      if (stopping) return;
+      const remaining = Math.min(wall, idle) - Date.now();
+      if (remaining <= 0) return stop(wall <= idle ? 'wall' : 'idle');
+      clearTimeout(timer);
+      timer = setTimeout(checkDeadline, Math.min(remaining, 2147483647));
+    }
+
+    function handleJsonLine(line) {
+      let ev;
+      try { ev = JSON.parse(line); } catch { return; }
+      if (!['thread.started', 'turn.started', 'turn.completed', 'turn.failed', 'error',
+        'item.started', 'item.updated', 'item.completed'].includes(ev?.type)) return;
+      const item = ev.type.startsWith('item.') ? ev.item : null;
+      if (ev.type.startsWith('item.') && typeof item?.type !== 'string') return;
+      if (ev.type === 'thread.started' && (typeof ev.thread_id !== 'string' || !ev.thread_id)) return;
+      checkDeadline();
+      const now = Date.now();
+      if (effectiveIdleTimeoutSec) idle = now + effectiveIdleTimeoutSec * 1000;
+      const kind = !item ? ev.type : ['command_execution', 'file_change', 'reasoning', 'agent_message',
+        'mcp_tool_call', 'web_search', 'todo_list', 'collab_tool_call'].includes(item.type) ? item.type : 'tool_call';
+      let activity = 'Tool call';
+      if (ev.type === 'thread.started') {
+        resolvedSessionId = ev.thread_id;
+        activity = 'Thread started';
+      } else if (kind === 'command_execution') {
+        if (ev.type === 'item.completed') commands.delete(item.id);
+        else if (!commands.has(item.id)) commands.set(item.id, now);
+        activity = commands.size ? 'Running command' : 'Command completed';
+      } else if (kind === 'file_change') activity = 'Editing file';
+      else if (kind === 'reasoning') activity = 'Reasoning';
+      else if (kind === 'agent_message' && typeof item.text === 'string') {
+        activity = preview(item.text);
+        if (ev.type === 'item.completed') {
+          finalMessage = item.text;
+          agentMessages.push(preview(finalMessage, 500));
+          if (agentMessages.length > 3) agentMessages.shift();
+        }
+      } else if (ev.type === 'error' || ev.type === 'turn.failed') {
+        activity = 'Codex error';
+        stderr += `\n[codex ${ev.type}] ${ev.message || ev.error?.message || ''}\n`;
+      } else if (ev.type === 'turn.started') activity = 'Turn started';
+      else if (ev.type === 'turn.completed') {
+        activity = 'Turn completed';
+        const { input_tokens: inputTokens, cached_input_tokens: cachedInputTokens = 0, output_tokens: outputTokens } = ev.usage || {};
+        if ([inputTokens, cachedInputTokens, outputTokens].every(n => Number.isSafeInteger(n) && n >= 0)) {
+          usage = { inputTokens, cachedInputTokens, outputTokens, totalTokens: inputTokens + outputTokens };
+        }
+      }
+      Object.assign(progress, { lastActivityAt: now, lastActivity: activity, activityKind: kind,
+        activeCommandCount: commands.size, commandStartedAt: commands.values().next().value ?? null });
+      if (!finished) flush(ev.type === 'thread.started');
+    }
+
+    running.add(stop);
+    if (effectiveIdleTimeoutSec) idle = startMs + effectiveIdleTimeoutSec * 1000;
+    checkDeadline();
+    flush(true);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
@@ -242,34 +394,39 @@ function runSingleCodex({
         lineBuf = lineBuf.slice(nl + 1);
       }
     });
-    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-65536); });
 
-    child.on('error', (err) => {
-      if (timer) clearTimeout(timer);
-      resolvePromise({ receipt: classifyWorkerOutput('').receipt, receiptOutcome: 'missing', blocked: false, blockedReason: undefined, exitCode: 1, elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1), stdout: '', stderrTail: redactCredentials(err.message || err), sessionId: resolvedSessionId, usage, timedOut: false });
+    child.stdin.on('error', () => {}); // Early exit can close stdin before the prompt is drained.
+    child.once('error', err => { spawnFailed = true; stderr += `\n${err.message}`; });
+    child.once('close', code => {
+      closed = true;
+      closeCode = spawnFailed ? 1 : code;
+      if (escalation && signalOwned(0)) return;
+      finish();
     });
 
-    child.on('close', (code) => {
-      if (timer) clearTimeout(timer);
+    function finish() {
+      if (finished) return;
+      finished = true;
+      running.delete(stop);
       if (lineBuf.trim()) handleJsonLine(lineBuf);
-      const errLines = stderr.trim().split('\n').filter(Boolean);
-      const finalMsg = redactCredentials(agentMessages.length ? agentMessages[agentMessages.length - 1] : '');
+      clearTimeout(timer);
+      clearTimeout(escalation);
+      clearTimeout(flushTimer);
+      const finalMsg = redactCredentials(finalMessage);
       const classified = classifyWorkerOutput(finalMsg);
-      const blocked = code === 0 && !timedOut ? classified : { blocked: false, blockedReason: undefined };
+      const blocked = closeCode === 0 && !stopping && classified.blocked;
       resolvePromise({
-        receipt: classified.receipt,
-        receiptOutcome: classified.outcome,
-        blocked: blocked.blocked,
-        blockedReason: blocked.blockedReason,
-        exitCode: timedOut ? 124 : code !== 0 ? (code ?? 1) : blocked.blocked ? (blocked.blockedReason === 'nested_sandbox' ? 71 : 3) : 0,
+        progress, receipt: classified.receipt, receiptOutcome: classified.outcome,
+        blocked, blockedReason: blocked ? classified.blockedReason : undefined,
+        exitCode: interrupted || (timeoutReason ? 124 : closeCode !== 0 ? (closeCode ?? 1) : blocked ? (classified.blockedReason === 'nested_sandbox' ? 71 : 3) : 0),
         elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1),
         stdout: truncateText(finalMsg, maxChars, label),
-        stderrTail: redactCredentials(errLines.slice(-18).join('\n')),
-        sessionId: resolvedSessionId,
-        usage,
-        timedOut
+        stderrTail: redactCredentials(stderr.trim().split('\n').filter(Boolean).slice(-18).join('\n')),
+        sessionId: resolvedSessionId, usage, timedOut: !!timeoutReason, timeoutReason, interrupted: !!interrupted,
+        messages: timeoutReason ? agentMessages : []
       });
-    });
+    }
 
     child.stdin.write(fullPrompt.endsWith('\n') ? fullPrompt : `${fullPrompt}\n`);
     child.stdin.end();
@@ -288,7 +445,12 @@ function getSwarmDir(swarmId) {
 
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; }
+}
+
+function stale(worker) {
+  const dead = pid => Number.isSafeInteger(pid) && pid > 0 && !isPidAlive(pid);
+  return worker.state === 'working' && dead(worker.pid) && (worker.childPid == null || dead(worker.childPid));
 }
 
 function resolveAgContext(explicitConvId = '') {
@@ -336,9 +498,9 @@ function saveSwarmWorker(file, name, workerData) {
   withDirLock(`${file}.lock`, () => {
     const latest = JSON.parse(readFileSync(file, 'utf8'));
     latest.workers = latest.workers || {};
-    if (workerData.__replaceExecution && (latest.workers[name]?.executionId || null) !== workerData.__expectedExecution) throw new Error('Worker changed during dispatch.');
-    if (workerData.executionId && latest.workers[name]?.executionId && workerData.executionId !== latest.workers[name].executionId && !workerData.__replaceExecution) return;
-    if (workerData.__replaceExecution) { workerData = { ...workerData }; delete workerData.__replaceExecution; delete workerData.__expectedExecution; }
+    const current = latest.workers[name];
+    if (workerData.executionId && (current?.executionId !== workerData.executionId ||
+        current.runAttempt !== workerData.runAttempt)) throw new Error('Worker changed during dispatch.');
     latest.workers[name] = { ...(latest.workers[name] || {}), ...workerData };
     summarizeVerification(latest);
     writeSwarm(file, latest);
@@ -428,6 +590,7 @@ function parseSwarmSpecs(opts) {
   for (const s of specs) {
     if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('Each swarm spec must be a JSON object.');
     normalizeEffort(resolveWorkerSelection(CODEX_HOME, { reasoningEffort: s.reasoningEffort || opts.reasoningEffort }).reasoningEffort);
+    limits(opts, s);
     if (Object.hasOwn(s, 'model')) normalizeModel(s.model);
   }
   return specs;
@@ -486,18 +649,13 @@ function recordWorkerCompletion(worker, result) {
   worker.landBlockReasons = [...gate.reasons, ...(captureFailed ? ['snapshot_capture_failed'] : [])];
 }
 
-// Shared add/wake run finalization: state/usage/receipt/output/gate/board/batch
-// entry. Callers keep their own usage policy (add stores the run's usage, wake
-// accumulates) and diff cwd so both subcommands retain their exact contracts.
-function finalizeSwarmWorkerRun(ctx, worker, res, { usage, diffCwd }) {
-  worker.sessionId = res.sessionId || worker.sessionId;
-  worker.usage = usage;
-  worker.state = res.blocked ? 'blocked' : (res.exitCode === 0 ? 'waiting' : 'failed');
-  if (res.blocked) worker.blockedReason = res.blockedReason; else delete worker.blockedReason;
-  worker.pid = null;
+function finalizeSwarmWorkerRun(ctx, worker, res) {
+  recordAttempt(worker, res);
+  worker.state = res.interrupted ? 'interrupted' : res.blocked ? 'blocked' : res.exitCode === 0 ? 'waiting' : 'failed';
+  worker.blockedReason = res.blockedReason;
   worker.elapsedSec = res.elapsedSec;
   worker.finishedAt = Date.now();
-  const diff = worker.workspace === 'share' ? getGitDiffStat(diffCwd) : { diffStat: '', diffStatSummary: '' };
+  const diff = worker.workspace === 'share' ? getGitDiffStat(worker.cwd) : { diffStat: '', diffStatSummary: '' };
   worker.diffStat = diff.diffStat;
   persistWorkerOutput(ctx.dir, worker, res);
   recordWorkerCompletion(worker, res);
@@ -506,24 +664,107 @@ function finalizeSwarmWorkerRun(ctx, worker, res, { usage, diffCwd }) {
   return diff;
 }
 
-function advanceVerification(ctx) {
-  if (!ctx.data.verification) return;
-  withDirLock(`${ctx.file}.lock`, () => {
-    const data = JSON.parse(readFileSync(ctx.file, 'utf8'));
-    bumpVerification(data); writeSwarm(ctx.file, data); ctx.data = data;
+// Serialize admission with landing. Always acquire the repository lock first.
+function admit(ctx, share, prepare) {
+  const claim = () => withDirLock(`${ctx.file}.lock`, () => {
+    const latest = JSON.parse(readFileSync(ctx.file, 'utf8'));
+    const prepared = prepare(latest);
+    if (!prepared.length) return prepared;
+    bumpVerification(latest);
+    if (!latest.conversationId && ctx.data.conversationId) Object.assign(latest, resolveAgContext(ctx.data.conversationId));
+    writeSwarm(ctx.file, latest);
+    ctx.data = latest;
+    return prepared;
   });
+  if (!share) return claim();
+  const root = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
+  return withDirLock(join(resolve(root, gitText(root, ['rev-parse', '--git-common-dir'])), 'swarm-land.lock'), claim);
+}
+
+function attemptFields(opts, spec) {
+  return { ...limits(opts, spec), state: 'working', pid: process.pid, childPid: null, processGroupId: null,
+    startedAt: Date.now(), updatedAt: Date.now(), finishedAt: null, elapsedSec: '', exitCode: null,
+    timedOut: false, timeoutReason: undefined, blockedReason: undefined, attemptUsage: null, usageAvailable: false,
+    lastActivity: '', lastActivityAt: null, activityKind: '', activeCommandCount: 0, commandStartedAt: null,
+    outputPath: '', outputError: undefined, receipt: null, receiptOutcome: '', completionSnapshot: null,
+    previewSnapshot: null, landEligible: false, landBlockReasons: ['worker_running'] };
+}
+
+function writeProgress(ctx, worker, progress) {
+  withDirLock(`${ctx.file}.lock`, () => {
+    const latest = JSON.parse(readFileSync(ctx.file, 'utf8'));
+    const current = latest.workers[worker.name];
+    if (current?.state !== 'working' || current.executionId !== worker.executionId || current.runAttempt !== worker.runAttempt) return;
+    if (progress.sessionId !== current.sessionId) current.sessionUsage = null;
+    Object.assign(current, progress);
+    writeSwarm(ctx.file, latest);
+  }, { timeoutMs: 150 });
+}
+
+function renderBatch(inline, results, ctx, header = '') {
+  const timedOut = results.filter(r => r.timedOut);
+  if (!timedOut.length) return renderSwarmBatch(inline, results, ctx, header);
+  const perWorker = Math.floor(4000 / timedOut.length);
+  const diagnostics = timedOut.map(r => diagnostic(r,
+    `swarm wake --swarm ${ctx.data.swarmId} --name ${r.name}`, Math.min(perWorker, r.maxChars))).join('\n');
+  // Include diagnostics in the sizing decision. The compact/index fallback
+  // discards inline content, so reattach them without writing them to the index.
+  const combined = redactCredentials(`${inline}\n${diagnostics}`);
+  if (combined.length < 8000) return combined;
+  const compact = renderSwarmBatch(combined, results, ctx, header);
+  return `${compact.slice(0, 7998 - diagnostics.length)}\n${diagnostics}`.slice(0, 7999);
+}
+
+async function runBatch(ctx, opts, prepared, codexBin, wake = false) {
+  if (ctx.data.conversationId) updateConversationIndex(ctx.data);
+  const count = Math.min(opts.concurrency, prepared.length);
+  const results = new Array(prepared.length);
+  let cursor = 0;
+  async function runWorker() {
+    while (cursor < prepared.length) {
+      const idx = cursor++;
+      const { name, prompt, maxChars } = prepared[idx];
+      const worker = ctx.data.workers[name];
+      const { profile, model, reasoningEffort, sandbox, cwd, sessionId, workspace } = worker;
+      const res = await runSingleCodex({
+        codexBin, profile, model, reasoningEffort, sandbox, cwd, sessionId, prompt,
+        title: `@${name}`, label: name, skipGitCheck: !interrupted && !isGitRepo(cwd),
+        effectiveTimeoutSec: worker.effectiveTimeoutSec, effectiveIdleTimeoutSec: worker.effectiveIdleTimeoutSec,
+        approvalPolicy: opts.approvalPolicy, maxChars: Infinity,
+        onProgress: progress => writeProgress(ctx, worker, progress)
+      });
+      const diff = finalizeSwarmWorkerRun(ctx, worker, res);
+      results[idx] = { name, profile, model, reasoningEffort, workspace, maxChars, ...res, ...diff };
+    }
+  }
+  await Promise.all(Array.from({ length: count }, runWorker));
+  let anyFailed = false;
+  const lines = [];
+  for (const r of results) {
+    const ok = r.exitCode === 0;
+    if (!ok) anyFailed = true;
+    const usage = r.usage ? formatUsage(r.usage) : 'usage unavailable';
+    lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.profile}${modelLabel(r.model)}${effortLabel(r.reasoningEffort)}${wake ? '' : `, ${r.workspace}`}, ${r.elapsedSec}s, ${usage})`);
+    if (r.stdout) lines.push(r.stdout);
+    lines.push(outputReference(r));
+    const completed = ctx.data.workers[r.name];
+    if (completed?.workspace === 'share' && !completed.landEligible) lines.push(`Gate: INELIGIBLE (${completed.landBlockReasons.join(', ')})`);
+    if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
+    if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
+  }
+  return { results, count, anyFailed, lines };
 }
 
 async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
   const codexBin = findCodexBin();
   const specs = preParsedSpecs || parseSwarmSpecs(opts);
   const baseIsGit = isGitRepo(ctx.data.cwd);
-  const results = new Array(specs.length);
-  let cursor = 0;
-
-  const previousExecutions = Object.fromEntries(Object.entries(ctx.data.workers || {}).map(([name, w]) => [name, w.executionId || null]));
-  const prepared = specs.map((s, idx) => {
+  const names = new Set();
+  const prepared = admit(ctx, baseIsGit && specs.some(s => s.workspace === 'share'), latest => specs.map((s, idx) => {
     const name = String(s.name || s.id || `worker-${idx + 1}`).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+    if (names.has(name) || name === '__proto__') throw new Error(`Invalid or duplicate worker @${name}.`);
+    names.add(name);
+    if (latest.workers[name]?.state === 'working') throw new Error(`Worker @${name} already working.`);
     const selection = resolveWorkerSelection(CODEX_HOME, { profile: s.profile || 'default', model: s.model ?? opts.model, reasoningEffort: s.reasoningEffort || opts.reasoningEffort });
     const profile = selection.profile;
     const model = normalizeModel(selection.model || undefined);
@@ -536,7 +777,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
     if (workspace === 'share') {
       worktreePath = join(ctx.dir, 'worktrees', name);
       if (existsSync(worktreePath)) {
-        const previous = ctx.data.workers[name];
+        const previous = latest.workers[name];
         if (!previous?.baseSha) throw new Error('Existing worktree has no recorded baseline.');
         if (previous.state === 'working') throw new Error('Existing worktree has an active worker.');
         const old = buildWorktreeSnapshot(worktreePath, previous.baseSha, { maxUntrackedBytes: Infinity });
@@ -550,7 +791,7 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
     const taskCwd = worktreePath || (s.cwd ? resolve(s.cwd) : ctx.data.cwd);
     const brief = String(s.brief || s.prompt || '').trim();
     postToBoard(ctx.boardFile, 'coordinator', `@${name} (${profile}${modelLabel(model)}${effortLabel(reasoningEffort)}, ${sandbox}, ${workspace}):\n${brief}`);
-    ctx.data.workers[name] = {
+    latest.workers[name] = {
       name,
       taskContext: initialContext(brief),
       profile,
@@ -564,99 +805,44 @@ async function runSwarmAdd(ctx, opts, preParsedSpecs = null) {
       worktreeCreatedAt: workspace === 'share' ? Date.now() : null,
       wakeCount: 0,
       landReceipt: null,
-      executionId: randomUUID().replaceAll('-', '').slice(0, 12), outputPath: '', outputError: undefined, runAttempt: 1, receipt: null, receiptOutcome: '', completionSnapshot: null, previewSnapshot: null, landEligible: false, landBlockReasons: ['worker_running'],
-      state: 'working',
-      pid: process.pid,
-      sessionId: '',
-      usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      startedAt: Date.now(),
-      updatedAt: Date.now(),
-      elapsedSec: ''
+      executionId: randomUUID().replaceAll('-', '').slice(0, 12), runAttempt: 1,
+      sessionId: '', sessionUsage: null, usage: addUsage(), ...attemptFields(opts, s)
     };
-    return { name, profile, model, reasoningEffort, sandbox, workspace, taskCwd, brief, skipGitCheck: !isGitRepo(taskCwd), timeout: s.timeout || opts.timeout, maxChars: s.maxChars || opts.maxChars };
-  });
-  const newWorkers = Object.fromEntries(prepared.map(p => [p.name, ctx.data.workers[p.name]]));
-  advanceVerification(ctx);
-  Object.assign(ctx.data.workers, newWorkers);
-  for (const p of prepared) saveSwarmWorker(ctx.file, p.name, { ...ctx.data.workers[p.name], __replaceExecution: true, __expectedExecution: previousExecutions[p.name] || null });
-
-  async function runWorker() {
-    while (true) {
-      const idx = cursor++;
-      if (idx >= prepared.length) break;
-      const w = prepared[idx];
-      const prompt = swarmPrompt(ctx, w, w.brief);
-
-      const res = await runSingleCodex({
-        codexBin,
-        profile: w.profile,
-        model: w.model,
-        reasoningEffort: w.reasoningEffort,
-        sandbox: w.sandbox,
-        cwd: w.taskCwd,
-        title: `@${w.name}`,
-        prompt,
-        skipGitCheck: w.skipGitCheck,
-        timeoutSec: w.timeout,
-        maxChars: Infinity,
-        label: w.name,
-        onProgress: ({ sessionId, usage }) => {
-          const cur = ctx.data.workers[w.name];
-          if (cur) {
-            cur.sessionId = sessionId || cur.sessionId;
-            cur.usage = usage;
-            cur.updatedAt = Date.now();
-            saveSwarmWorker(ctx.file, w.name, cur);
-          }
-        }
-      });
-
-      const cur = ctx.data.workers[w.name];
-      const diff = finalizeSwarmWorkerRun(ctx, cur, res, { usage: res.usage, diffCwd: w.taskCwd });
-      results[idx] = { ...w, ...res, diffStatSummary: diff.diffStatSummary, diffStat: cur.diffStat, sessionId: cur.sessionId };
-    }
-  }
-
-  const count = Math.min(opts.concurrency, prepared.length);
-  await Promise.all(Array.from({ length: count }, () => runWorker()));
-
-  let anyFailed = false;
-  const lines = [];
-  for (const r of results) {
-    const ok = r.exitCode === 0;
-    if (!ok) anyFailed = true;
-    lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.profile}${modelLabel(r.model)}${effortLabel(r.reasoningEffort)}, ${r.workspace}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
-    if (r.stdout) lines.push(r.stdout);
-    lines.push(outputReference(r));
-    const completed = ctx.data.workers[r.name];
-    if (completed?.workspace === 'share' && !completed.landEligible) lines.push(`Gate: INELIGIBLE (${completed.landBlockReasons.join(', ')})`);
-    if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
-    if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
-  }
-  return { results, count, anyFailed, lines };
+    return { name, prompt: swarmPrompt(ctx, latest.workers[name], brief), maxChars: s.maxChars ?? opts.maxChars };
+  }));
+  return runBatch(ctx, opts, prepared, codexBin);
 }
 
 function killSwarmWorkers(ctx, { all = false, name = '', force = false }) {
-  const names = all ? Object.keys(ctx.data.workers) : [name];
-  let failed = false;
   const killed = [];
-  for (const n of names) {
-    const w = ctx.data.workers[n];
-    if (!w) { console.error(`Worker @${n} not found.`); failed = true; continue; }
-    try {
-      if (w.workspace === 'share' && w.worktreePath && existsSync(w.worktreePath)) {
-        if (!force) {
-          const snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
-          const empty = snap.isEmpty && snap.commitsAhead === 0 && snap.untrackedFiles.length === 0;
-          if (!empty && !receiptMatches(w, snap)) throw new Error('worktree has unlanded changes, untracked files, or commits; land it or use --force.');
+  let failed = false;
+  const share = Object.values(ctx.data.workers).some(w => w.workspace === 'share' && (all || w.name === name) && existsSync(w.worktreePath || ''));
+  const remove = () => withDirLock(`${ctx.file}.lock`, () => {
+    const latest = JSON.parse(readFileSync(ctx.file, 'utf8'));
+    for (const n of all ? Object.keys(latest.workers) : [name]) {
+      try {
+        if (!Object.hasOwn(latest.workers, n)) throw new Error('Worker not found.');
+        const w = latest.workers[n];
+        if (w.state === 'working' && !stale(w)) throw new Error('Worker is active or PID ownership is uncertain, even with --force.');
+        if (w.workspace === 'share' && w.worktreePath && existsSync(w.worktreePath)) {
+          if (!share) throw new Error('Worktree changed during kill.');
+          if (!force) {
+            const snap = buildWorktreeSnapshot(w.worktreePath, w.baseSha, { maxUntrackedBytes: Infinity });
+            const empty = snap.isEmpty && snap.commitsAhead === 0 && snap.untrackedFiles.length === 0;
+            if (!empty && !receiptMatches(w, snap)) throw new Error('worktree has unlanded changes, untracked files, or commits; land it or use --force.');
+          }
+          git(latest.cwd, ['worktree', 'remove', '--force', w.worktreePath], { stdio: ['ignore', 'ignore', 'pipe'] });
         }
-        git(ctx.data.cwd, ['worktree', 'remove', '--force', w.worktreePath], { stdio: ['ignore', 'ignore', 'pipe'] });
-      }
-      w.state = 'killed'; w.pid = null; w.finishedAt = Date.now();
-      saveSwarmWorker(ctx.file, n, w);
-      killed.push(n);
-    } catch (e) { failed = true; console.error(`Cannot kill @${n}: ${e.message}`); }
-  }
+        w.state = 'killed'; w.pid = null; w.finishedAt = Date.now();
+        killed.push(n);
+      } catch (e) { failed = true; console.error(`Cannot kill @${n}: ${e.message}`); }
+    }
+    if (killed.length) { summarizeVerification(latest); writeSwarm(ctx.file, latest); }
+  });
+  if (share) {
+    const root = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
+    withDirLock(join(resolve(root, gitText(root, ['rev-parse', '--git-common-dir'])), 'swarm-land.lock'), remove);
+  } else remove();
   return { killed, failed };
 }
 
@@ -696,7 +882,12 @@ function handleSwarmStatus(ctx, opts) {
         wtNote = ` | wt: ${state} age=${ageLabel(Date.now() - (w.worktreeCreatedAt || w.startedAt || Date.now()))} mainDrift=${drift} ahead=${snap.commitsAhead} untracked=${snap.untrackedFiles.length}`;
       } catch (e) { wtNote = ` | wt: unknown (${e.message})`; }
     }
-    lines.push(`- @${w.name} [${w.state}] (${w.profile}${modelLabel(w.model)}${effortLabel(w.reasoningEffort)}, ${w.sandbox}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount ? `, wakes=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? ` | gate=${ctx.data.verification && !snap && w.state !== 'working' && w.state !== 'killed' ? 'unknown' : formatGateTag(w, snap)}` : ''})`);
+    const state = stale(w) ? 'interrupted (stale pid)' : w.state;
+    if (w.state === 'working' && w.lastActivityAt) {
+      wtNote += ` | last activity ${ageSeconds(w.lastActivityAt)}s ago | ${preview(w.lastActivity)}`;
+      if (w.commandStartedAt) wtNote += ` (${ageSeconds(w.commandStartedAt)}s)`;
+    }
+    lines.push(`- @${w.name} [${state}] (${w.profile}${modelLabel(w.model)}${effortLabel(w.reasoningEffort)}, ${w.sandbox}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount ? `, wakes=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? ` | gate=${ctx.data.verification && !snap && w.state !== 'working' && w.state !== 'killed' ? 'unknown' : formatGateTag(w, snap)}` : ''})`);
   }
   const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8')).replace(/^(?=### Verification\s*$|State:)/gm, '> ');
   if (ctx.data.verification) lines.push(`\n${renderVerification(ctx.data, opts.worker)}`);
@@ -708,7 +899,7 @@ async function handleSwarmWake(ctx, opts) {
   const codexBin = findCodexBin();
   let targets = [];
   if (opts.name) {
-    const msg = opts.message || readInput(opts.inputFile).trim();
+    const msg = opts.message ?? readInput(opts.inputFile).trim();
     targets = [{ name: opts.name, message: msg, fresh: opts.fresh }];
   } else {
     const parsed = JSON.parse(readInput(opts.inputFile).trim());
@@ -716,106 +907,58 @@ async function handleSwarmWake(ctx, opts) {
   }
 
   if (opts.model !== undefined) normalizeModel(opts.model);
+  const names = new Set();
   for (const t of targets) {
-    if (!t || typeof t !== 'object' || Array.isArray(t)) throw new Error('Each wake target must be a JSON object.');
+    if (!t || typeof t.name !== 'string' || !t.name) throw new Error('Each wake target must be an object with a name.');
+    if (names.has(t.name)) throw new Error(`Duplicate wake target @${t.name}.`);
+    names.add(t.name);
     if (Object.hasOwn(t, 'model')) normalizeModel(t.model);
+    limits(opts, t);
   }
-  if (targets.length && targets.every(t => t && typeof t === 'object' && t.name && ctx.data.workers[t.name] && ctx.data.workers[t.name].state !== 'killed')) advanceVerification(ctx);
-  const results = new Array(targets.length);
-  let cursor = 0;
-
-  async function wakeWorker() {
-    while (true) {
-      const idx = cursor++;
-      if (idx >= targets.length) break;
-      const t = targets[idx];
-      const w = ctx.data.workers[t.name];
-      if (!w || w.state === 'killed') {
-        results[idx] = { name: t.name, exitCode: 1, elapsedSec: '0.0', stdout: '', stderrTail: `Worker @${t.name} not found or already killed.` };
-        continue;
+  const share = targets.some(t => ctx.data.workers[t.name]?.workspace === 'share');
+  const prepared = admit(ctx, share, latest => {
+    for (const { name } of targets) {
+      const w = latest.workers[name];
+      const prior = ctx.data.workers[name];
+      if (!Object.hasOwn(latest.workers, name) || w.state === 'killed') {
+        console.log(`Worker @${name} not found or already killed.`);
+        process.exitCode = 1;
+        return [];
       }
+      if ((w.state === 'working' && !stale(w)) || w.executionId !== prior?.executionId ||
+          w.runAttempt !== prior?.runAttempt || w.workspace !== prior?.workspace) {
+        throw new Error(`Worker @${name} is active or changed during wake.`);
+      }
+    }
+    return targets.map(t => {
+      const w = latest.workers[t.name];
       const selection = resolveWorkerSelection(CODEX_HOME, { profile: t.profile || w.profile, model: t.model ?? opts.model ?? w.model, reasoningEffort: t.reasoningEffort || opts.reasoningEffort || w.reasoningEffort });
       const profile = selection.profile;
       const model = normalizeModel(selection.model || undefined);
       const reasoningEffort = normalizeEffort(selection.reasoningEffort);
       announcePrefsOverride(`@${w.name}`, { ...selection, model, reasoningEffort });
+      if (w.state === 'working') {
+        w.state = 'interrupted';
+        w.previousInterruption = { state: w.state, reason: 'stale_pid', runAttempt: w.runAttempt, pid: w.pid, childPid: w.childPid, detectedAt: Date.now() };
+      }
       const fresh = opts.fresh || t.fresh === true;
-      let prompt;
       w.wakeCount = (w.wakeCount || 0) + 1;
       if (w.wakeCount >= 2 && !fresh) console.error(`@${w.name}: consider recording a summary or using --fresh.`);
-      const prevUsage = w.usage || {};
-      w.profile = profile;
-      w.model = model;
-      w.reasoningEffort = reasoningEffort;
-      const startWake = () => {
-        const latestWorker = JSON.parse(readFileSync(ctx.file, 'utf8')).workers[w.name];
-        if (!latestWorker || latestWorker.state === 'killed' || latestWorker.state === 'working') throw new Error(`Worker @${w.name} is no longer available for wake.`);
-        w.sessionId = fresh ? '' : latestWorker.sessionId || '';
-        prompt = swarmPrompt(ctx, { ...latestWorker, name: w.name, sessionId: w.sessionId }, t.message, true);
-        w.taskContext = nextContext(latestWorker.taskContext, t.message);
-        w.executionId = latestWorker.executionId || randomUUID().replaceAll('-', '').slice(0, 12);
-        w.outputPath = '';
-        w.outputError = undefined;
-        w.runAttempt = latestWorker.runAttempt;
-        w.landReceipt = latestWorker.landReceipt;
-        w.state = 'working';
-        Object.assign(w, { runAttempt: Number(w.runAttempt || 0) + 1, receipt: null, receiptOutcome: '', completionSnapshot: null, previewSnapshot: null, landEligible: false, landBlockReasons: ['worker_running'] });
-        w.pid = process.pid;
-        w.startedAt = Date.now();
-        w.updatedAt = Date.now();
-        saveSwarmWorker(ctx.file, w.name, w);
-      };
-      if (w.workspace === 'share') {
-        const repoRoot = gitText(ctx.data.cwd, ['rev-parse', '--show-toplevel']);
-        const landLock = join(resolve(repoRoot, gitText(repoRoot, ['rev-parse', '--git-common-dir'])), 'swarm-land.lock');
-        withDirLock(landLock, startWake);
-      } else startWake();
-
-      postToBoard(ctx.boardFile, 'coordinator', `@${w.name} (${profile}${modelLabel(model)}${effortLabel(reasoningEffort)}): ${t.message}`);
-
-      const res = await runSingleCodex({
-        codexBin,
-        profile,
-        model,
-        reasoningEffort,
-        sandbox: w.sandbox,
-        cwd: w.cwd,
-        title: `@${w.name}`,
-        prompt,
-        sessionId: w.sessionId,
-        skipGitCheck: !isGitRepo(w.cwd),
-        timeoutSec: t.timeout || opts.timeout,
-        maxChars: Infinity,
-        label: w.name,
-        onProgress: ({ sessionId, usage }) => {
-          w.sessionId = sessionId || w.sessionId;
-          w.usage = addUsage(prevUsage, usage);
-          w.updatedAt = Date.now();
-          saveSwarmWorker(ctx.file, w.name, w);
-        }
-      });
-
-      const diff = finalizeSwarmWorkerRun(ctx, w, res, { usage: addUsage(prevUsage, res.usage), diffCwd: w.cwd });
-      results[idx] = { name: w.name, profile, model, reasoningEffort, ...res, diffStatSummary: diff.diffStatSummary, diffStat: w.diffStat };
-    }
-  }
-
-  await Promise.all(Array.from({ length: Math.min(opts.concurrency, targets.length) }, () => wakeWorker()));
-  let anyFailed = false;
-  const lines = [`## Codex Swarm Wake (${results.length} workers)`];
-  for (const r of results) {
-    const ok = r.exitCode === 0;
-    if (!ok) anyFailed = true;
-    lines.push(`\n### [${ok ? 'WAITING' : `${r.blocked ? 'BLOCKED' : 'FAIL'}(${r.exitCode})`}] @${r.name} (${r.profile || 'default'}${modelLabel(r.model)}${effortLabel(r.reasoningEffort)}, ${r.elapsedSec}s, ${formatUsage(r.usage)})`);
-    if (r.stdout) lines.push(r.stdout);
-    lines.push(outputReference(r));
-    const completed = ctx.data.workers[r.name];
-    if (completed?.workspace === 'share' && !completed.landEligible) lines.push(`Gate: INELIGIBLE (${completed.landBlockReasons.join(', ')})`);
-    if (r.diffStat) lines.push(`\n**Worktree diff:**\n\`\`\`\n${r.diffStat}\n\`\`\``);
-    if (!ok && r.stderrTail) lines.push(`\n**Stderr:**\n\`\`\`\n${r.stderrTail}\n\`\`\``);
-  }
-  console.log(renderSwarmBatch(lines.join('\n'), results, ctx));
-  if (anyFailed) process.exit(1);
+      w.sessionId = fresh ? '' : w.sessionId || '';
+      if (!w.sessionId) w.sessionUsage = null;
+      const prompt = swarmPrompt(ctx, w, t.message, true);
+      Object.assign(w, attemptFields(opts, t), { profile, model, reasoningEffort,
+        taskContext: nextContext(w.taskContext, t.message), executionId: w.executionId || randomUUID().replaceAll('-', '').slice(0, 12),
+        runAttempt: Number(w.runAttempt || 0) + 1, landReceipt: null, diffStat: '' });
+      return { name: w.name, prompt, maxChars: t.maxChars ?? opts.maxChars,
+        post: `@${w.name} (${profile}${modelLabel(model)}${effortLabel(reasoningEffort)}): ${t.message}` };
+    });
+  });
+  if (!prepared.length) return;
+  for (const p of prepared) postToBoard(ctx.boardFile, 'coordinator', p.post);
+  const out = await runBatch(ctx, opts, prepared, codexBin, true);
+  console.log(renderBatch([`## Codex Swarm Wake (${out.results.length} workers)`, ...out.lines].join('\n'), out.results, ctx));
+  if (out.anyFailed) process.exitCode = interrupted || 1;
 }
 
 function handleSwarmLand(ctx, opts) {
@@ -918,7 +1061,7 @@ function handleSwarmPrune(opts) {
       const w = Object.values(item.data.workers || {}).find(x => x.worktreePath && resolve(x.worktreePath) === resolve(path));
       const age = Date.now() - (w?.worktreeCreatedAt || lstatSync(path).mtimeMs);
       if (w && w.state !== 'killed' && (!opts.stale || age < hours * 3600000)) continue;
-      if (isPidAlive(w?.pid)) { console.log(`Skipped ${path}: worker PID is alive.`); continue; }
+      if (w?.state === 'working' ? !stale(w) : isPidAlive(w?.pid)) { console.log(`Skipped ${path}: worker PID is alive.`); continue; }
       if (!w) {
         console.error(`Skipped ${path}: no worker record; refusing to prune orphan worktree.`);
         refused = true; continue;
@@ -968,6 +1111,8 @@ async function handleSwarm(argv) {
   const SWARM_USAGE = [
     'Usage: codex-dispatch.mjs swarm <init|add|run|wake|post|status|verify|land|kill|prune> [options]',
     '  add|run|wake: --model <model-id> (per-worker JSON model takes precedence)',
+    '  add|run|wake: [--file <path>] [--timeout <sec>] [--idle-timeout <sec>] [--approval-policy <never|inherit>]',
+    '  kill --swarm <id> (--name <worker> | --all) [--force]',
     '  init|run [--contract <json-file>]; status [--worker <name>]',
     '  verify --swarm <id> --check <id> [--worker <name>] [--supersedes <id>] [--approve-manual --verifier <human> [--decision pass|fail]]',
     '  land --swarm <id> --name <worker> [--apply [--kill]] [--allow-drift] [--allow-large] [--expected-patch-sha256 <sha256>] [--allow-unverified]',
@@ -984,7 +1129,7 @@ async function handleSwarm(argv) {
     process.exitCode = 2;
     return;
   }
-  const valueOptions = new Set(['--cwd', '--swarm', '--conversation', '--title', '--goal', '--name', '--author', '--message', '-m', '--concurrency', '-c', '--timeout', '--max-chars', '--reasoning-effort', '--effort', '--model', '--board', '--expected-patch-sha256', '--max-age-hours', '--contract', '--check', '--worker', '--supersedes', '--verifier', '--decision']);
+  const valueOptions = new Set(['--cwd', '--swarm', '--conversation', '--title', '--goal', '--name', '--author', '--message', '-m', '--concurrency', '-c', '--timeout', '--idle-timeout', '--approval-policy', '--file', '--max-chars', '--reasoning-effort', '--effort', '--model', '--board', '--expected-patch-sha256', '--max-age-hours', '--contract', '--check', '--worker', '--supersedes', '--verifier', '--decision']);
   const opts = {
     cwd: process.cwd(),
     swarmId: '',
@@ -992,9 +1137,8 @@ async function handleSwarm(argv) {
     goal: '',
     name: '',
     author: 'coordinator',
-    message: '',
+    message: undefined,
     concurrency: 3,
-    timeout: 600,
     maxChars: 4000,
     reasoningEffort: '',
     autoKill: false,
@@ -1003,13 +1147,15 @@ async function handleSwarm(argv) {
     expectedPatchSha256: '',
     hasExpectedPatchSha256: false,
     all: false,
-    inputFile: '-'
+    inputFile: undefined
   };
 
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (['--contract', '--check', '--worker', '--supersedes', '--verifier', '--decision'].includes(a) && (!argv[i + 1] || argv[i + 1].startsWith('-'))) throw new Error(`${a} requires a value.`);
     if (a === '--help' || a === '-h') { console.log(SWARM_USAGE); return; }
+    if (action === 'kill' && ((a === '--name' && (!argv[i+1] || argv[i+1].startsWith('-') || opts.name)) ||
+        (a === '--all' && opts.all))) { console.error(SWARM_USAGE); process.exitCode = 2; return; }
     if (valueOptions.has(a) && i + 1 >= argv.length) throw new Error(`${a} requires a value.`);
     if (a === '--cwd') opts.cwd = resolve(argv[++i]);
     else if (a === '--swarm') opts.swarmId = argv[++i];
@@ -1025,9 +1171,15 @@ async function handleSwarm(argv) {
     else if (a === '--goal') opts.goal = argv[++i];
     else if (a === '--name') opts.name = argv[++i];
     else if (a === '--author') opts.author = argv[++i];
-    else if (a === '--message' || a === '-m') opts.message = argv[++i];
+    else if (a === '--message' || a === '-m') {
+      if (opts.message !== undefined || opts.inputFile !== undefined) throw new Error('Conflicting input sources for --message.');
+      opts.message = argv[++i];
+    }
     else if (a === '--concurrency' || a === '-c') opts.concurrency = Math.max(1, Number(argv[++i]) || 3);
-    else if (a === '--timeout') opts.timeout = Number(argv[++i]) || 600;
+    else if (a === '--timeout') opts.timeout = seconds(argv[++i], a, 1);
+    else if (a === '--idle-timeout') opts.idleTimeout = seconds(argv[++i], a, 0);
+    else if (a === '--approval-policy') opts.approvalPolicy = policy(argv[++i]);
+    else if (a === '--file' && ['add', 'run', 'wake'].includes(action)) setInput(opts, argv[++i]);
     else if (a === '--max-chars') opts.maxChars = Number(argv[++i]) || 4000;
     else if (a === '--reasoning-effort' || a === '--effort') opts.reasoningEffort = argv[++i];
     else if (a.startsWith('--model=')) opts.model = normalizeModel(a.slice('--model='.length));
@@ -1047,11 +1199,19 @@ async function handleSwarm(argv) {
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--max-age-hours') opts.maxAgeHours = Number(argv[++i]);
     else if (a === '--all') opts.all = true;
-    else if (a === '-' || !a.startsWith('-')) opts.inputFile = a;
+    else if (a === '-' || !a.startsWith('-')) setInput(opts, a);
     else if (action === 'land') throw new Error(`Unknown option for swarm land: ${a}`);
     else throw new Error(`Unknown option: ${a}`);
   }
 
+  if (action === 'kill' && (Boolean(opts.name) === opts.all || opts.inputFile !== undefined)) {
+    console.error(SWARM_USAGE); process.exitCode = 2; return;
+  }
+  opts.inputFile ??= '-';
+  if (['add', 'run', 'wake'].includes(action)) {
+    if (opts.message !== undefined && (action !== 'wake' || !opts.name)) throw new Error('--message requires wake --name.');
+    listenForInterrupts();
+  }
   if (action === 'init') {
     const { swarmId, boardFile } = initSwarm(opts);
     console.log(`Initialized Codex swarm: ${swarmId}\nBoard: ${boardFile}`);
@@ -1065,17 +1225,21 @@ async function handleSwarm(argv) {
     const ctx = loadCurrentSwarm(swarmId, opts.conversation);
     const out = await runSwarmAdd(ctx, opts, specs);
     const header = [`## Codex Swarm Run: ${swarmId} (${out.results.length} workers, concurrency=${out.count})`, `Board: ${boardFile}`];
-    if (opts.autoKill) {
+    if (opts.autoKill && !interrupted) {
       const clean = killSwarmWorkers(ctx, { all: true, force: false });
       header.push(`Cleanup: ${clean.killed.length ? `killed ${clean.killed.join(', ')}` : 'none'}${clean.failed ? ' (dirty/unlanded worktrees preserved)' : ''}`);
     }
-    console.log(renderSwarmBatch([...header, ...out.lines].join('\n'), out.results, ctx, header.join('\n')));
-    if (out.anyFailed) process.exit(1);
+    console.log(renderBatch([...header, ...out.lines].join('\n'), out.results, ctx, header.join('\n')));
+    if (out.anyFailed) process.exitCode = interrupted || 1;
     return;
   }
 
   const ctx = action === 'prune' && !opts.swarmId ? null : loadCurrentSwarm(opts.swarmId, opts.conversation);
-  if (ctx && ['add', 'wake', 'post', 'land'].includes(action)) {
+  if (ctx && ['add', 'wake'].includes(action) && !ctx.data.conversationId) {
+    const ag = resolveAgContext(opts.conversation);
+    if (ag.conversationId) Object.assign(ctx.data, ag);
+  }
+  if (ctx && ['post', 'land'].includes(action)) {
     const ag = resolveAgContext(opts.conversation);
     if (!ctx.data.conversationId && ag.conversationId) {
       withDirLock(`${ctx.file}.lock`, () => { const latest = JSON.parse(readFileSync(ctx.file, 'utf8')); if (!latest.conversationId) Object.assign(latest, ag); writeSwarm(ctx.file, latest); ctx.data = latest; });
@@ -1096,8 +1260,8 @@ async function handleSwarm(argv) {
 
   if (action === 'add') {
     const out = await runSwarmAdd(ctx, opts);
-    console.log(renderSwarmBatch([`## Codex Swarm Add (${out.results.length} workers, concurrency=${out.count})`, ...out.lines].join('\n'), out.results, ctx));
-    if (out.anyFailed) process.exit(1);
+    console.log(renderBatch([`## Codex Swarm Add (${out.results.length} workers, concurrency=${out.count})`, ...out.lines].join('\n'), out.results, ctx));
+    if (out.anyFailed) process.exitCode = interrupted || 1;
     return;
   }
 
@@ -1118,7 +1282,7 @@ async function handleSwarm(argv) {
 }
 
 const STATE_FILE = process.env.CODEX_STATE_FILE ? resolve(process.env.CODEX_STATE_FILE) : join(CODEX_HOME, 'codex-worker-state.json');
-function recordSingle(task) {
+function recordSingle(task, options) {
   mkdirSync(dirname(STATE_FILE), { recursive: true });
   withDirLock(`${STATE_FILE}.lock`, () => {
     let state; try { state = JSON.parse(readFileSync(STATE_FILE, 'utf8')); } catch { state = {}; }
@@ -1126,26 +1290,31 @@ function recordSingle(task) {
     const next = tasks.filter(t => t.runKey !== task.runKey); next.push(task);
     const tmp = `${STATE_FILE}.${randomUUID()}.tmp`;
     try { writeFileSync(tmp, JSON.stringify({ tasks: next.slice(-60) }, null, 2)); renameSync(tmp, STATE_FILE); } finally { rmSync(tmp, { force: true }); }
-  });
+  }, options);
 }
 async function handleSingle(argv) {
-  const SINGLE_USAGE = 'Usage: codex-dispatch.mjs single [options] [input-file|-]';
-  const valueOptions = new Set(['--model', '--profile', '--reasoning-effort', '--effort', '--sandbox', '--cwd', '--conversation', '--session-id', '--timeout', '--max-chars']);
-  const o = { profile: 'default', reasoningEffort: '', sandbox: 'workspace-write', cwd: process.cwd(), timeout: 600, maxChars: 4000, input: '-' };
+  const SINGLE_USAGE = 'Usage: codex-dispatch.mjs single [options] [--file <path>|input-file|-] [--timeout <sec>] [--idle-timeout <sec>] [--approval-policy <never|inherit>]';
+  const valueOptions = new Set(['--model', '--profile', '--reasoning-effort', '--effort', '--sandbox', '--cwd', '--conversation', '--session-id', '--timeout', '--idle-timeout', '--approval-policy', '--file', '--max-chars']);
+  const o = { profile: 'default', reasoningEffort: '', sandbox: 'workspace-write', cwd: process.cwd(), maxChars: 4000 };
   for (let i=0; i<argv.length; i++) { const a=argv[i];
     if (a === '--help' || a === '-h') { console.log(SINGLE_USAGE); return; }
     if (valueOptions.has(a) && i + 1 >= argv.length) throw new Error(`${a} requires a value.`);
     if (a.startsWith('--model=')) o.model=normalizeModel(a.slice('--model='.length)); else if (a === '--model') { if (!argv[i + 1] || argv[i + 1].startsWith('-')) throw new Error('--model requires a model identifier.'); o.model=argv[++i]; } else if (a === '--profile') o.profile=argv[++i]; else if (a === '--reasoning-effort' || a === '--effort') o.reasoningEffort=argv[++i]; else if (a === '--sandbox') o.sandbox=argv[++i]; else if (a === '--cwd') o.cwd=resolve(argv[++i]);
     else if (a === '--conversation') o.conversation=argv[++i]; else if (a === '--session-id') o.sessionId=argv[++i]; else if (a === '--resume') o.resume=true;
-    else if (a === '--skip-git-repo-check') o.skip=true; else if (a === '--timeout') o.timeout=Number(argv[++i]); else if (a === '--max-chars') o.maxChars=Number(argv[++i]);
-    else if (a === '-' || !a.startsWith('-')) o.input=a; else throw new Error(`Unknown option: ${a}`);
+    else if (a === '--skip-git-repo-check') o.skip=true; else if (a === '--timeout') o.timeout=seconds(argv[++i], a, 1);
+    else if (a === '--idle-timeout') o.idleTimeout=seconds(argv[++i], a, 0);
+    else if (a === '--approval-policy') o.approvalPolicy=policy(argv[++i]);
+    else if (a === '--file') setInput(o,argv[++i]); else if (a === '--max-chars') o.maxChars=Number(argv[++i]);
+    else if (a === '-' || !a.startsWith('-')) setInput(o,a); else throw new Error(`Unknown option: ${a}`);
   }
   if (o.model !== undefined) normalizeModel(o.model);
-  const ag=resolveAgContext(o.conversation), prompt=readInput(o.input);
+  const deadlines = limits(o);
+  const ag=resolveAgContext(o.conversation), prompt=readInput(o.inputFile ?? '-');
+  let previous;
   if (o.resume || o.sessionId) {
     let state; try { state=JSON.parse(readFileSync(STATE_FILE,'utf8')); } catch { state={}; }
     const tasks=Array.isArray(state) ? state : state.tasks || [];
-    const previous=[...tasks].reverse().find(t => t.id === 'single' && t.sessionId && t.cwd && resolve(t.cwd) === resolve(o.cwd) && (o.sessionId ? t.sessionId === o.sessionId : (ag.conversationId ? (t.conversationId === ag.conversationId || t.rootConversationId === ag.conversationId) : (!t.conversationId && !t.rootConversationId))));
+    previous=[...tasks].reverse().find(t => t.id === 'single' && t.sessionId && t.cwd && resolve(t.cwd) === resolve(o.cwd) && (o.sessionId ? t.sessionId === o.sessionId : (ag.conversationId ? (t.conversationId === ag.conversationId || t.rootConversationId === ag.conversationId) : (!t.conversationId && !t.rootConversationId))));
     if (!o.sessionId && !previous) throw new Error('No previous single session for this conversation and cwd.');
     if (!o.sessionId) o.sessionId=previous.sessionId;
     if (o.model === undefined && previous?.model) o.model=normalizeModel(previous.model);
@@ -1155,14 +1324,31 @@ async function handleSingle(argv) {
   o.reasoningEffort = normalizeEffort(o.reasoningEffort);
   announcePrefsOverride('single', o);
   const title=prompt.match(/^Codex Worker \[(?:default|luna|terra|sol)\]:[ \t]*([^\r\n]+)/)?.[1] || prompt.trim().split(/\r?\n/)[0]?.slice(0,140) || 'task';
-  const start=Date.now(), task={ runKey: randomUUID(), id:'single', title, profile:o.profile, model:o.model || '', reasoningEffort:o.reasoningEffort || '', sandbox:o.sandbox, cwd:o.cwd, ...ag, pid:process.pid, sessionId:o.sessionId || '', usage:{}, status:'running', startedAt:start, updatedAt:start };
-  const codexBin=findCodexBin(); recordSingle(task);
-  const result=await runSingleCodex({ codexBin, profile:o.profile, model:o.model || '', reasoningEffort:o.reasoningEffort, sandbox:o.sandbox, cwd:o.cwd, title, prompt:singlePrompt(prompt), sessionId:o.sessionId, skipGitCheck:o.skip, timeoutSec:o.timeout, maxChars:o.maxChars, onProgress: p => { Object.assign(task,p,{updatedAt:Date.now()}); recordSingle(task); } });
-  Object.assign(task,{receipt:result.receipt || classifyWorkerOutput('').receipt, receiptOutcome:result.receiptOutcome || 'missing', pid:null, sessionId:result.sessionId, usage:result.usage, status:result.blocked?'blocked':(result.exitCode===0?'ok':'fail'), blockedReason:result.blockedReason, elapsedSec:Number(result.elapsedSec), updatedAt:Date.now(), finishedAt:Date.now()}); recordSingle(task);
+  listenForInterrupts();
+  const start = Date.now();
+  const task = { runKey: randomUUID(), id: 'single', title: redactCredentials(title), profile: o.profile,
+    model: o.model || '', reasoningEffort: o.reasoningEffort || '', sandbox: o.sandbox, cwd: o.cwd, ...ag,
+    ...deadlines, pid: process.pid, childPid: null, processGroupId: null, executionId: previous?.executionId || randomUUID(),
+    runAttempt: Number(previous?.runAttempt || 0) + 1, sessionId: o.sessionId || '', usage: previous?.usage || addUsage(),
+    sessionUsage: previous?.sessionUsage || null, usageUncertain: previous?.usageUncertain, timedOut: false,
+    status: 'running', startedAt: start, updatedAt: start };
+  const codexBin = findCodexBin();
+  recordSingle(task);
+  const result = await runSingleCodex({ codexBin, profile: o.profile, model: o.model || '', reasoningEffort: o.reasoningEffort,
+    sandbox: o.sandbox, cwd: o.cwd, title, prompt: singlePrompt(prompt), sessionId: o.sessionId, skipGitCheck: o.skip,
+    ...deadlines, approvalPolicy: o.approvalPolicy, maxChars: o.maxChars,
+    onProgress: p => recordSingle({ ...task, ...p, sessionUsage: p.sessionId === task.sessionId ? task.sessionUsage : null }, { timeoutMs: 150 })
+  });
+  recordAttempt(task, result);
+  Object.assign(task, { receipt: result.receipt, receiptOutcome: result.receiptOutcome,
+    status: result.interrupted ? 'interrupted' : result.timedOut ? 'timeout' : result.blocked ? 'blocked' : result.exitCode === 0 ? 'ok' : 'fail',
+    blockedReason: result.blockedReason, elapsedSec: Number(result.elapsedSec), finishedAt: Date.now() });
+  recordSingle(task);
+  if (result.timedOut) console.error(diagnostic(result, 'single --resume', o.maxChars));
   if (result.receipt?.present && !['pass', 'blocked'].includes(result.receiptOutcome)) console.error(`[receipt] outcome=${result.receiptOutcome}`);
   if (result.stdout) console.log(result.stdout); if (result.stderrTail && result.exitCode) console.error(result.stderrTail);
   if (o.sandbox !== 'read-only' && isGitRepo(o.cwd)) { const d=getGitDiffStat(o.cwd); if (d.status || d.diffStat) console.log(`\nGit status:\n${d.status || '(clean)'}\nDiff stat:\n${d.diffStat || '(none)'}`); }
-  process.exitCode=result.exitCode;
+  process.exitCode=interrupted || result.exitCode;
 }
 const sub = process.argv[2];
 if (sub === '--help' || sub === '-h') {
@@ -1170,7 +1356,7 @@ if (sub === '--help' || sub === '-h') {
 } else if (sub === 'single') {
   handleSingle(process.argv.slice(3)).catch((e) => { console.error(e.message || e); process.exitCode = 1; });
 } else if (sub === 'swarm') {
-  handleSwarm(process.argv.slice(3)).catch((e) => { console.error(e.message || e); process.exit(e.exitCode || 1); });
+  handleSwarm(process.argv.slice(3)).catch((e) => { console.error(e.message || e); process.exitCode = interrupted || e.exitCode || 1; });
 } else {
   console.error('Usage: codex-dispatch.mjs <single|swarm> ...');
   process.exit(2);

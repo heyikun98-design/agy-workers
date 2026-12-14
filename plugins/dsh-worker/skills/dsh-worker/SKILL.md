@@ -19,7 +19,10 @@ Use the current on-disk skill when explicitly invoked. Within runtime and permis
 
 ## Follow-up and acceptance
 
-- Resume the same task with `wake` or `single --resume`. With stale context, use `wake --fresh` and restate current scope, decisions and acceptance changes. Start unrelated work separately.
+- For `swarm add`, `run` or `wake`, use `--file <path>` as an alternative to positional input. The wall deadline (`--timeout`) defaults to 300s. Idle expiry is opt-in (`--idle-timeout`, default 0).
+- For long background runs, the main agent should check live `last activity` with read-only `swarm status` around 10 minutes (`NotificationTimeoutSeconds: 600`). Let legitimate tests continue or cancel the dispatch cleanly.
+- Resume the same task with `wake` or `single --resume`. After interruption, `wake` can reclaim a worker once the dispatcher and any recorded child are dead. With stale context, `wake --fresh` restores the assignment, coordinator updates and structured evidence (receipt, checks, snapshot hash and diff fallback). Send changes or missing scope and acceptance without copying transcripts. Start unrelated work separately.
+- Use `swarm kill --swarm <id> (--name <worker> | --all) [--force]` for cleanup. Even `--force` cannot kill a running worker or delete its worktree.
 - Local debugging within scope and budget is part of one execution. Allow one autonomous re-dispatch per unresolved task only with new evidence or a new approach. Switching engines or sessions does not renew the budget. Do not bypass permissions, increase concurrency on rate limits or retry unchanged failures.
 - Check scope and evidence for small edits, inspect key diffs for implementation, and independently re-verify high-risk changes. Read findings and source pointers for investigations. Required checks left undone mean incomplete acceptance. A successful process, worker receipt, landing gate and verified goal are distinct.
 - For `share`, review the preview and main workspace before applying, verify integration afterwards, then clean up safely. Keep unlanded work intact.

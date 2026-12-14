@@ -12,13 +12,21 @@ const receiptFields = [
   'blockers: []'
 ];
 
+const receiptRules = [
+  'When reporting a receipt, PASS requires evidence for all required criteria. Use PARTIAL for incomplete or unverified requirements and BLOCKED for a missing prerequisite. Explain blockers.',
+  'In checks_not_run, prefix required omissions with "required:" and optional ones with "optional:".'
+];
+
 export const SWARM_RECEIPT_PROMPT_LINES = [
+  ...receiptRules,
   'For routine implementation, keep evidence in the receipt. For analysis, review or research, give the requested findings and source pointers first.',
   'End with one fenced YAML receipt (up to 15 lines).',
   ...receiptFields
 ];
 export const SINGLE_RECEIPT_PROMPT_LINES = [
-  'Use the requested answer format. Only if a structured receipt is requested without another schema, use this fenced YAML format:',
+  'Follow the requested output format. For ordinary questions, answer directly without a receipt.',
+  'Only if a structured receipt is requested without another schema, apply the following rules and use the fenced YAML format below.',
+  ...receiptRules,
   ...receiptFields
 ];
 

@@ -23,6 +23,7 @@ export function validateMetadata(document, plugin, directory) {
 }
 
 export function validateArrayCodeBlocks(document) {
+  const arrays = new Set();
   const lines = document.split(/\r?\n/);
   let fence = null;
   for (const line of lines) {
@@ -32,12 +33,21 @@ export function validateArrayCodeBlocks(document) {
     } else {
       const close = line.match(/^ {0,3}(`+|~+)\s*$/);
       if (close && close[1][0] === fence.mark && close[1].length >= fence.length) {
-        if (/\b(?:CDX|DSH)=\(/.test(fence.body) && fence.language !== 'bash') throw new Error('Array code blocks must be labeled bash');
+        for (const [, variable] of fence.body.matchAll(/\b(CDX|DSH)=\(/g)) {
+          if (fence.language !== 'bash') throw new Error('Array code blocks must be labeled bash');
+          arrays.add(variable);
+        }
         fence = null;
       } else fence.body += `${line}\n`;
     }
   }
   if (fence && /\b(?:CDX|DSH)=\(/.test(fence.body)) throw new Error('Unclosed array code block');
+  return arrays;
+}
+
+function validateDispatchReference(doc, reference, variable) {
+  assert.match(doc, /\[[^\]\n]+\]\(references\/dispatch\.md\)/, 'Missing link to references/dispatch.md');
+  assert.ok(validateArrayCodeBlocks(reference).has(variable), 'Missing Bash example for ' + variable + ' in references/dispatch.md');
 }
 
 export function validateRejection(result, expected) {
@@ -54,6 +64,8 @@ export function runContractLint() {
     const plugin = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8'));
     validateMetadata(doc, plugin, name);
     validateArrayCodeBlocks(doc);
+    const reference = readFileSync(join(dir, 'skills', name, 'references', 'dispatch.md'), 'utf8');
+    validateDispatchReference(doc, reference, name === 'codex-worker' ? 'CDX' : 'DSH');
   }
   const hubDir = join(root, 'plugins', 'workers-hub');
   const hubPlugin = JSON.parse(readFileSync(join(hubDir, 'plugin.json'), 'utf8'));
@@ -71,7 +83,13 @@ export function runContractLint() {
   assert.throws(() => validateMetadata(good, { name: 'wrong' }, 'sample'));
   assert.throws(() => validateMetadata(good, { name: 'sample' }, 'other'));
   for (const variable of ['CDX', 'DSH']) {
-    validateArrayCodeBlocks('```bash\n' + variable + '=(node test)\n```');
+    const link = '[dispatch](references/dispatch.md)';
+    const example = '```bash\n' + variable + '=(node test)\n```';
+    validateDispatchReference(link, example, variable);
+    assert.throws(() => validateDispatchReference('[dispatch](missing.md)', example, variable), /Missing link/);
+    assert.throws(() => validateDispatchReference(link, '', variable), /Missing Bash example/);
+    assert.throws(() => validateDispatchReference(link, example.replace(variable, variable === 'CDX' ? 'DSH' : 'CDX'), variable), /Missing Bash example/);
+    assert.throws(() => validateDispatchReference(link, example.replace('bash', 'sh'), variable), /labeled bash/);
     for (const language of ['sh', 'dash', '', 'text']) assert.throws(() => validateArrayCodeBlocks('```' + language + '\n' + variable + '=(node test)\n```'));
     assert.throws(() => validateArrayCodeBlocks('```bash\n' + variable + '=(node test)'));
   }
