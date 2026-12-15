@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkerSelection, resolveAuthConfig } from '../lib/prefs.mjs';
 import { initialContext, nextContext, singlePrompt, swarmPrompt } from '../lib/worker-prompt.mjs';
-import { redactCredentials, persistWorkerOutput, compactWorkerResult, outputReference, renderSwarmBatch, classifyWorkerOutput, captureSnapshotMeta, evaluateWorkerCompletion, evaluateLandingGate, formatGateTag } from './receipt-gate.mjs';
+import { redactCredentials, persistWorkerOutput, compactReview, compactWorkerResult, outputReference, renderSwarmBatch, classifyWorkerOutput, captureSnapshotMeta, evaluateWorkerCompletion, evaluateLandingGate, formatGateTag } from './receipt-gate.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
@@ -191,7 +191,7 @@ function indexSwarm(data) {
   }
 }
 
-function truncateText(text, maxChars, label) {
+function truncateText(text, maxChars, label, receipt) {
   if (maxChars === Infinity) return String(text || '');
   const trimmed = (text || '').trim();
   if (trimmed.length <= maxChars) return trimmed;
@@ -201,7 +201,7 @@ function truncateText(text, maxChars, label) {
   writeFileSync(file, trimmed, 'utf8');
   const head = trimmed.slice(0, Math.floor(maxChars * 0.5));
   const tail = trimmed.slice(-Math.floor(maxChars * 0.45));
-  return `${head}\n\n...[truncated ${trimmed.length - maxChars} chars; full output: ${file}]...\n\n${tail}`;
+  return [...compactReview(receipt), `${head}\n\n...[truncated ${trimmed.length - maxChars} chars; full output: ${file}]...\n\n${tail}`].join('\n');
 }
 
 function addUsage(base, delta) {
@@ -479,7 +479,7 @@ function runSingleDsh({
         receiptOutcome: classified.outcome,
         exitCode: blocked.blocked ? (blocked.blockedReason === 'nested_sandbox' ? 71 : 3) : effectiveCode,
         elapsedSec,
-        stdout: truncateText(redact(outputText), maxChars, label),
+        stdout: truncateText(redact(outputText), maxChars, label, classified.receipt),
         stderrTail: redact(errLines.slice(-18).join('\n')),
         sessionId: resolvedSessionId,
         usage,
@@ -560,7 +560,7 @@ function renderBatch(inline, results, ctx, header = '') {
   if (!diagnostics) return renderSwarmBatch(inline, results, ctx, header);
   const full = redactCredentials(inline + '\n' + diagnostics);
   if (full.length < 8000) return full;
-  const compact = renderSwarmBatch(full, results, ctx, header);
+  const compact = renderSwarmBatch(full, results, ctx, header, diagnostics.length + 1);
   return (compact + '\n' + diagnostics).slice(0, 7999);
 }
 
@@ -1104,6 +1104,7 @@ function handleSwarmStatus(ctx, opts) {
     const state = w.state === 'working' && !activeOrUncertain(w) ? 'interrupted (stale pid)' : w.state;
     const activity = w.lastActivityAt && w.lastActivity ? ` | last activity ${activityAge(w.lastActivityAt)}s ago | ${w.lastActivity}` : '';
     lines.push(`- @${w.name} [${state}] (${formatWorkerSelection(wSelection)}, ${w.mode}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount > 0 ? `, wakeCount=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? `, gate=${ctx.data.verification && !snap && w.state !== 'working' && w.state !== 'killed' ? 'unknown' : formatGateTag(w, snap)}` : ''})${activity}`);
+    for (const line of compactReview(w.receipt)) lines.push('  ' + line);
   }
   const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8')).replace(/^(?=### Verification\s*$|State:)/gm, '> ');
   if (ctx.data.verification) lines.push(`\n${renderVerification(ctx.data, opts.worker)}`);

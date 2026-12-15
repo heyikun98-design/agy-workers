@@ -16,3 +16,10 @@ description: Keep worker delegation, acceptance checks, and session state bounde
 | L2 · Architecture, concurrency, or high-risk changes | Independently rerun critical checks or obtain an independent read-only review, using another engine when appropriate. |
 
 Record executed checks that passed in `checks_passed`, executed checks that failed in `checks_failed`, and skipped or blocked checks in `checks_not_run` with a reason. Give the command and result for each check that ran.
+
+## Review limits
+
+- Prefer `single` for tightly coupled fixes. For cross-worker interface changes, name an integration owner. Before R1, the owner must pass a real produce → consume round trip with unedited output and unchanged defaults. Independent review cannot replace integration verification.
+- Allow at most one autonomous execution retry per unresolved task with new evidence or a new approach. Separately, default to two review rounds per goal across tasks, waves, workers, engines and sessions. Prefer `wake` in the same swarm. Renaming waves or creating new `--auto-kill` swarms cannot reset the budget.
+- Run an open R1 within scope, then at most one repair batch for confirmed blockers and the same defect class across affected paths. Limit R2 to the fixes and regressions. Stop after R2 and report to the user for a decision. Even a new P0 blocks release without granting more rounds.
+- A blocking P1 needs a violated requirement, concrete impact and a reproduction or conclusive source trace. Mark unsupported findings `UNVERIFIED` with the missing evidence. P2 notes can remain open. A completed review may report `status: PASS` with `review_verdict: HOLD`. Read `remaining_risks` separately from execution failures.

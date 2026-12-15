@@ -14,7 +14,8 @@ const receiptFields = [
 
 const receiptRules = [
   'When reporting a receipt, PASS requires evidence for all required criteria. Use PARTIAL for incomplete or unverified requirements and BLOCKED for a missing prerequisite. Explain blockers.',
-  'In checks_not_run, prefix required omissions with "required:" and optional ones with "optional:".'
+  'In checks_not_run, prefix required omissions with "required:" and optional ones with "optional:".',
+  'Review findings alone do not fail execution. Optionally report review_verdict: SHIP | SHIP_WITH_NOTES | HOLD and remaining_risks: [] while recording actual check failures in checks_failed.'
 ];
 
 export const SWARM_RECEIPT_PROMPT_LINES = [
@@ -30,6 +31,7 @@ export const SINGLE_RECEIPT_PROMPT_LINES = [
   ...receiptFields
 ];
 
+const reviewVerdicts = ['HOLD', 'SHIP_WITH_NOTES', 'SHIP'];
 const requiredCheckSkipped = receipt => receipt?.checksNotRun?.some(item => /^required\s*:/i.test(String(item).trim()));
 const fields = { changed_files: 'changedFiles', checks_executed: 'checksExecuted', checks_passed: 'checksPassed', checks_failed: 'checksFailed', checks_not_run: 'checksNotRun', remaining_risks: 'remainingRisks', blockers: 'blockers' };
 const scalar = s => s.trim().replace(/^(['"])(.*)\1$/, '$2');
@@ -61,7 +63,7 @@ export function parseWorkerReceipt(stdout) {
     const m = line.match(/^\s*([a-z_]+)\s*:\s*(.*?)\s*$/i);
     if (m) {
       const key = m[1].toLowerCase(); active = null;
-      if (!Object.hasOwn(fields, key) && key !== 'status' && key !== 'scope_compliance') continue;
+      if (!Object.hasOwn(fields, key) && key !== 'status' && key !== 'scope_compliance' && key !== 'review_verdict') continue;
       if (seen.has(key)) result.errors.push(`duplicate_key:${key}`);
       seen.add(key);
       const value = scalar(m[2]);
@@ -70,6 +72,10 @@ export function parseWorkerReceipt(stdout) {
         if (!['PASS', 'PARTIAL', 'BLOCKED'].includes(normalized)) result.errors.push('invalid_status');
         if (normalized === 'BLOCKED') result.reportedBlocked = true;
         result.status = normalized;
+      } else if (key === 'review_verdict') {
+        const normalized = value.toUpperCase();
+        if (reviewVerdicts.includes(normalized)) result.reviewVerdict = normalized;
+        else result.errors.push('invalid_review_verdict');
       } else if (key === 'scope_compliance') {
         const normalized = value.toUpperCase();
         if (!['PASS', 'FAIL', 'N/A'].includes(normalized)) result.errors.push('invalid_scope_compliance');
@@ -196,36 +202,43 @@ export function persistWorkerOutput(dir, worker, result) {
   if (result.outputError) worker.outputError = result.outputError;
   worker.updatedAt = Date.now();
 }
-function formatSkippedChecks(checks) {
+function formatReceiptList(label, items) {
   const limit = 200;
-  let content = cleanLine(checks[0]);
+  let content = cleanLine(items[0]);
   let shown = 1;
   if (content.length > limit) {
     content = content.slice(0, limit - 1) + '…';
   } else {
-    for (; shown < checks.length; shown++) {
-      const next = '; ' + cleanLine(checks[shown]);
+    for (; shown < items.length; shown++) {
+      const next = '; ' + cleanLine(items[shown]);
       if (content.length + next.length > limit) break;
       content += next;
     }
   }
-  const more = shown < checks.length ? ` (+${checks.length - shown} more)` : '';
-  return `checks_not_run: ${checks.length} | ${content}${more}`;
+  const more = shown < items.length ? ` (+${items.length - shown} more)` : '';
+  return `${label}: ${items.length} | ${content}${more}`;
+}
+export function compactReview(receipt) {
+  const lines = [];
+  if (receipt?.reviewVerdict) lines.push(`verdict: ${compactLine(receipt.reviewVerdict, 32)}`);
+  if (receipt?.remainingRisks?.length) lines.push(formatReceiptList('remaining_risks', receipt.remainingRisks));
+  return lines;
 }
 export function compactWorkerResult(worker, result, diffSummary = '') {
   const receipt = result.receipt || worker?.receipt;
   const title = `status: ${result.blocked ? `BLOCKED(${result.exitCode})` : result.exitCode ? `FAIL(${result.exitCode})` : receipt?.status || 'MISSING'} | scope: ${receipt?.scopeCompliance || 'N/A'} | gate: ${formatGateTag(worker)}`;
   const lines = [compactLine(title, 120), outputReference(result)];
   lines.push(`receipt: ${compactLine(result.receiptOutcome || 'missing', 40)} | state: ${compactLine(worker?.state || 'failed', 30)}`);
+  lines.push(...compactReview(receipt));
   if (receipt?.blockers?.length) lines.push(`blockers: ${compactLine(receipt.blockers.join('; '), 200)}`);
   if (receipt?.checksFailed?.length) lines.push(`checks_failed: ${compactLine(receipt.checksFailed.join('; '), 200)}`);
   const skipped = receipt?.checksNotRun;
-  if (skipped?.length) lines.push(formatSkippedChecks(skipped));
+  if (skipped?.length) lines.push(formatReceiptList('checks_not_run', skipped));
   if (diffSummary) lines.push(`diffstat: ${compactLine(diffSummary, 200)}`);
   if (result.exitCode && result.stderrTail) lines.push(`stderr: ${compactLine(result.stderrTail, 200)}`);
   return lines.join('\n');
 }
-export function renderSwarmBatch(inline, results, ctx, prefix = '') {
+export function renderSwarmBatch(inline, results, ctx, prefix = '', diagnosticChars = 0) {
   const text = redactCredentials(inline);
   // Reserve console.log's final newline as part of the hard cap.
   if (text.length < 8000) return text;
@@ -234,17 +247,26 @@ export function renderSwarmBatch(inline, results, ctx, prefix = '') {
   const header = redactCredentials(prefix).split('\n').slice(0, 4).map(line => line.length > 512 ? line.slice(0, 511) + '…' : line).join('\n');
   const withHeader = body => (header ? `${header}\n${body}` : body);
   const compact = withHeader(index);
-  if (compact.length < 8000) return compact;
+  const receipts = results.map(r => r.receipt || ctx.data.workers[r.name]?.receipt);
+  // Dispatchers reattach timeout diagnostics after compaction. Keep late verdicts visible.
+  const reserved = receipts.some(r => r?.reviewVerdict || r?.remainingRisks?.length) ? diagnosticChars : 0;
+  if (compact.length + reserved < 8000) return compact;
   const waiting = results.filter(r => !r.blocked && r.exitCode === 0).length;
   const blocked = results.filter(r => r.blocked).length;
   const failed = results.length - waiting - blocked;
   const eligible = results.filter(r => formatGateTag(ctx.data.workers[r.name]) === 'eligible').length;
-  const skipped = results.reduce((count, r) => {
-    const receipt = r.receipt || ctx.data.workers[r.name]?.receipt;
-    return count + (receipt?.checksNotRun?.length || 0);
-  }, 0);
+  const skipped = receipts.reduce((count, r) => count + (r?.checksNotRun?.length || 0), 0);
   let summary = `Workers: ${results.length} | waiting: ${waiting} | blocked: ${blocked} | failed: ${failed} | eligible: ${eligible}`;
   if (skipped) summary += ` | checks_not_run: ${skipped}`;
+  // Even if the index cannot be written, show HOLD first and preview its risks.
+  for (const verdict of reviewVerdicts) {
+    const count = receipts.filter(r => r?.reviewVerdict === verdict).length;
+    if (count) summary += ` | verdict: ${verdict} (${count})`;
+  }
+  const risks = receipts.filter(r => r?.remainingRisks?.length)
+    .sort((a, b) => Number(b.reviewVerdict === 'HOLD') - Number(a.reviewVerdict === 'HOLD'))
+    .flatMap(r => r.remainingRisks);
+  if (risks.length) summary += '\n' + formatReceiptList('remaining_risks', risks);
   try {
     const dir = resolve(ctx.dir, 'outputs');
     mkdirSync(dir, { recursive: true });

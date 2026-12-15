@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { initialContext, nextContext, singlePrompt, swarmPrompt } from '../lib/worker-prompt.mjs';
-import { redactCredentials, persistWorkerOutput, compactWorkerResult, outputReference, renderSwarmBatch, classifyWorkerOutput, captureSnapshotMeta, evaluateWorkerCompletion, evaluateLandingGate, formatGateTag } from './receipt-gate.mjs';
+import { redactCredentials, persistWorkerOutput, compactReview, compactWorkerResult, outputReference, renderSwarmBatch, classifyWorkerOutput, captureSnapshotMeta, evaluateWorkerCompletion, evaluateLandingGate, formatGateTag } from './receipt-gate.mjs';
 import { isValidModelIdentifier, resolveWorkerSelection } from '../lib/prefs.cjs';
 
 const DEFAULT_CODEX_BIN = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
@@ -56,7 +56,7 @@ function getGitDiffStat(cwd) {
   } catch { return { status: '', diffStat: '', diffStatSummary: '' }; }
 }
 
-function truncateText(text, maxChars, label) {
+function truncateText(text, maxChars, label, receipt) {
   if (maxChars === Infinity) return String(text || '');
   const trimmed = (text || '').trim();
   if (trimmed.length <= maxChars) return trimmed;
@@ -66,7 +66,7 @@ function truncateText(text, maxChars, label) {
   writeFileSync(file, trimmed, 'utf8');
   const head = trimmed.slice(0, Math.floor(maxChars * 0.5));
   const tail = trimmed.slice(-Math.floor(maxChars * 0.45));
-  return `${head}\n\n...[truncated ${trimmed.length - maxChars} chars; full output: ${file}]...\n\n${tail}`;
+  return [...compactReview(receipt), `${head}\n\n...[truncated ${trimmed.length - maxChars} chars; full output: ${file}]...\n\n${tail}`].join('\n');
 }
 
 function ensureProfileReadable(profile) {
@@ -421,7 +421,7 @@ function launchCodex({
         blocked, blockedReason: blocked ? classified.blockedReason : undefined,
         exitCode: interrupted || (timeoutReason ? 124 : closeCode !== 0 ? (closeCode ?? 1) : blocked ? (classified.blockedReason === 'nested_sandbox' ? 71 : 3) : 0),
         elapsedSec: ((Date.now() - startMs) / 1000).toFixed(1),
-        stdout: truncateText(finalMsg, maxChars, label),
+        stdout: truncateText(finalMsg, maxChars, label, classified.receipt),
         stderrTail: redactCredentials(stderr.trim().split('\n').filter(Boolean).slice(-18).join('\n')),
         sessionId: resolvedSessionId, usage, timedOut: !!timeoutReason, timeoutReason, interrupted: !!interrupted,
         messages: timeoutReason ? agentMessages : []
@@ -711,7 +711,7 @@ function renderBatch(inline, results, ctx, header = '') {
   // discards inline content, so reattach them without writing them to the index.
   const combined = redactCredentials(`${inline}\n${diagnostics}`);
   if (combined.length < 8000) return combined;
-  const compact = renderSwarmBatch(combined, results, ctx, header);
+  const compact = renderSwarmBatch(combined, results, ctx, header, diagnostics.length + 1);
   return `${compact.slice(0, 7998 - diagnostics.length)}\n${diagnostics}`.slice(0, 7999);
 }
 
@@ -888,6 +888,7 @@ function handleSwarmStatus(ctx, opts) {
       if (w.commandStartedAt) wtNote += ` (${ageSeconds(w.commandStartedAt)}s)`;
     }
     lines.push(`- @${w.name} [${state}] (${w.profile}${modelLabel(w.model)}${effortLabel(w.reasoningEffort)}, ${w.sandbox}, ${w.workspace}, ${formatUsage(w.usage)}${w.wakeCount ? `, wakes=${w.wakeCount}` : ''}${wtNote}${w.workspace === 'share' ? ` | gate=${ctx.data.verification && !snap && w.state !== 'working' && w.state !== 'killed' ? 'unknown' : formatGateTag(w, snap)}` : ''})`);
+    for (const line of compactReview(w.receipt)) lines.push('  ' + line);
   }
   const boardTail = recentBoardTail(readFileSync(ctx.boardFile, 'utf8')).replace(/^(?=### Verification\s*$|State:)/gm, '> ');
   if (ctx.data.verification) lines.push(`\n${renderVerification(ctx.data, opts.worker)}`);

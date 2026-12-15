@@ -51,9 +51,11 @@ function priorEvidence(worker) {
   const r = worker.receipt;
   const list = items => Array.isArray(items) ? items.map(item => redactCredentials(item)).filter(item => item.trim()) : [];
   const skipped = list(r?.checksNotRun);
+  const risks = list(r?.remainingRisks);
   const required = item => /^required\s*:/i.test(item.trim());
   const compact = (value, budget) => preview(redactCredentials(value).replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim(), budget) || undefined;
   const handoff = {
+    verdict: compact(r?.reviewVerdict, 32),
     attempt: Number.isSafeInteger(worker.runAttempt) ? worker.runAttempt : undefined,
     state: compact(worker.state, 32),
     timeoutReason: compact(worker.timeoutReason, 16),
@@ -65,11 +67,14 @@ function priorEvidence(worker) {
     blockers: list(r?.blockers),
     failed: list(r?.checksFailed),
     skipped: [...skipped.filter(required), ...skipped.filter(item => !required(item))],
+    remainingRisks: risks.length ? risks : undefined,
     output: redactCredentials(worker.outputPath),
     changed: list(r?.changedFiles),
     passed: list(r?.checksPassed)
   };
-  const groups = ['blockers', 'failed', 'skipped', 'changed', 'passed'];
+  const critical = ['blockers', 'failed', 'skipped'];
+  if (risks.length) critical.push('remainingRisks');
+  const groups = [...critical, 'changed', 'passed'];
   if (!groups.some(key => evidence[key].length)) {
     // Git puts totals last. Keep them visible even for a long list of files.
     const lines = redactCredentials(worker.diffStat).trim().split('\n');
@@ -84,11 +89,12 @@ function priorEvidence(worker) {
   const summary = {
     ...handoff,
     outcome: preview(evidence.outcome, 64), blockers: [], failed: [], skipped: [],
+    remainingRisks: risks.length ? [] : undefined,
     output: '', changed: [], passed: [], truncated: true, omitted: {}
   };
   for (const key of groups) {
     const items = evidence[key];
-    if (items.length && key !== 'changed' && key !== 'passed') summary[key].push(preview(items[0], 320));
+    if (items.length && critical.includes(key)) summary[key].push(preview(items[0], 960 / critical.length));
     summary.omitted[key] = items.length - summary[key].length;
   }
   const outputBudget = EVIDENCE_LIMIT - JSON.stringify(summary).length + 2; // replace empty quotes

@@ -1959,6 +1959,33 @@ else process.exit(Number(process.env.P2_EXIT || 0));
       const long = `Evidence ${secret}\n${'complete evidence 🧪 '.repeat(600)}\n${pass}`;
       const gate = await import(`../plugins/${engine}-worker/bin/receipt-gate.mjs`);
       testSkippedCheckSummaries(gate, dir, pass, secret);
+      assert.ok(!Object.hasOwn(state().one.receipt, 'reviewVerdict'));
+      assert.doesNotMatch(gate.compactWorkerResult(state().one, {}), /verdict:|remaining_risks:/);
+      const invalid = gate.classifyWorkerOutput(pass + '\nreview_verdict: MAYBE');
+      assert.equal(invalid.outcome, 'invalid');
+      assert.equal(invalid.receipt.status, 'INVALID');
+      assert.deepEqual(invalid.receipt.errors, ['invalid_review_verdict']);
+      for (const verdict of ['SHIP', 'SHIP_WITH_NOTES', 'HOLD']) {
+        const review = long + '\nreview_verdict: ' + verdict.toLowerCase() + '\nremaining_risks: [schema drift ' + secret + ']';
+        const name = verdict.toLowerCase();
+        const response = add([name], review); ok(response);
+        const worker = state()[name];
+        assert.equal(worker.receipt.reviewVerdict, verdict);
+        assert.equal(worker.receipt.status, 'PASS');
+        assert.equal(worker.receiptOutcome, 'pass');
+        assert.equal(worker.landEligible, true);
+        assert.deepEqual(gate.evaluateWorkerCompletion(worker), { eligible: true, reasons: [] });
+        for (const body of [response.stdout, gate.compactWorkerResult(worker, {})]) {
+          assert.ok(body.includes('verdict: ' + verdict));
+          assert.match(body, /remaining_risks: 1 \| schema drift REDACTED/);
+          assert.ok(!body.includes(secret));
+        }
+      }
+      const hold = pass + '\nreview_verdict: HoLd\nremaining_risks: [schema drift]';
+      assert.equal(gate.classifyWorkerOutput(hold.replace('checks_failed: []', 'checks_failed: [unit]')).outcome, 'checks_failed');
+      assert.equal(gate.classifyWorkerOutput(hold + '\nchecks_not_run: [required: replay]').outcome, 'partial');
+      const indexed = gate.renderSwarmBatch(long, [{ name: 'hold', exitCode: 0, outputPath: 'p'.repeat(7000) }], { dir, data: { workers: state() } }, '', 1500);
+      assert.match(indexed, /verdict: HOLD.*\nremaining_risks: 1 \| schema drift REDACTED\nBatch-Index:/);
       const redacted = gate.redactCredentials(pass.replace('[unit]', '[sk-abc123:tail, ab12, abc12]'), ['ab12', 'abc12', 'PASS', 'true', 'null']);
       assert.match(redacted, /checks_passed: \[REDACTED:tail, REDACTED, REDACTED\]/);
       assert.equal(gate.parseWorkerReceipt(redacted).valid, true);
@@ -1983,6 +2010,13 @@ else process.exit(Number(process.env.P2_EXIT || 0));
         assert.equal(output(name), long.replaceAll(secret, 'REDACTED'));
       }
       assert.equal(existsSync(join(tmp, `${engine}-worker-logs`)), false, 'swarm does not duplicate spill into tmp logs');
+      const roster = call(['swarm', 'status', '--swarm', sid]); ok(roster);
+      assert.match(roster.stdout.split('### Board')[0], /@hold .*\n  verdict: HOLD\n  remaining_risks: 1 \| schema drift REDACTED/);
+      const single = call(['single', '--cwd', repo, '--max-chars', '100', '-'], 'Review', {
+        P2_TEXT: 'x'.repeat(300) + '\n' + hold + '\nchecks_not_run: [optional: ' + 'x'.repeat(300) + ']'
+      });
+      ok(single);
+      assert.match(single.stdout, /verdict: HOLD\nremaining_risks: 1 \| schema drift\n/);
       const hugeNames = Array.from({ length: 40 }, (_, i) => `huge${i}`);
       const huge = add(hugeNames, long); ok(huge);
       assert.ok(huge.stdout.length <= 8000);
@@ -2375,6 +2409,7 @@ console.log(JSON.stringify(codex ? { type: 'item.completed', item: { type: 'agen
       for (const prompt of [initial.prompt, single.prompt]) {
         assert.match(prompt, /existing changes/);
         assert.match(prompt, /PASS requires evidence/);
+        assert.match(prompt, /review_verdict: SHIP \| SHIP_WITH_NOTES \| HOLD.*remaining_risks: \[\].*checks_failed/);
       }
       assert.equal(state().workers.one.landEligible, true);
       assert.ok(!readFileSync(file, 'utf8').includes(env.FIXTURE_SECRET));
@@ -2447,11 +2482,22 @@ console.log(JSON.stringify(codex ? { type: 'item.completed', item: { type: 'agen
       assert.equal(large.output, 'reports/result.md');
       for (const k of ['changed', 'passed']) assert.equal(large.omitted[k] + large[k].length, many.length);
       const long = '😀"\n\\\u0000'.repeat(1000);
+      const { parseWorkerReceipt } = await import(`../plugins/${engine}-worker/bin/receipt-gate.mjs`);
+      const review = parseWorkerReceipt(pass + 'review_verdict: HOLD\nremaining_risks: [schema drift]\n```');
+      for (const evidence of [prior(review), prior(review, 'out/' + long)]) {
+        assert.equal(evidence.verdict, 'HOLD');
+        assert.deepEqual(evidence.remainingRisks, ['schema drift']);
+      }
+      assert.deepEqual(prior({ remainingRisks: ['legacy risk'] }).remainingRisks, ['legacy risk']);
       const extreme = prior({
+        ...review, remainingRisks: ['schema drift Bearer dummy-value ' + long, 'second'],
         blockers: ['Bearer dummy-value' + long, 'second'], checksFailed: ['unit ' + long],
         checksNotRun: [...many, 'required: replay ' + long]
       }, 'out/' + long);
       assert.match(extreme.blockers[0], /^Bearer REDACTED.*…$/s);
+      assert.equal(extreme.verdict, 'HOLD');
+      assert.match(extreme.remainingRisks[0], /^schema drift Bearer REDACTED .*…$/s);
+      assert.equal(extreme.omitted.remainingRisks, 1);
       assert.match(extreme.failed[0], /^unit /);
       assert.match(extreme.skipped[0], /^required: replay /);
       assert.match(extreme.output, /^out\//);
