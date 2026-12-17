@@ -1,7 +1,7 @@
 {
   "name": "workers-hub",
   "displayName": "Workers Hub",
-  "version": "0.3.0-beta.3",
+  "version": "0.3.0-beta.4",
   "description": "View Codex and DSH worker activity, quota, and shared board posts in one panel.",
   "logo": "assets/logo.svg"
 }
