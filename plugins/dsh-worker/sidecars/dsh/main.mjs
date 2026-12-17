@@ -1,7 +1,7 @@
 import { publicVerification } from '../../lib/swarm-verification.mjs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -527,8 +527,19 @@ export function dismissUpdate(body = {}, options = {}) {
   } catch (err) { return { error: String(err?.message || err) }; }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const { Response, SidecarApp } = await import('sidecar_sdk');
+const entry = process.argv[1];
+if (import.meta.main ?? (entry && existsSync(entry) && import.meta.url === pathToFileURL(realpathSync(entry)).href)) {
+  const { Response, SidecarApp } = await import('sidecar_sdk').catch(error => {
+    // Symlink installs resolve to the checkout, outside Antigravity's node_modules tree.
+    if (error.code !== 'ERR_MODULE_NOT_FOUND' || !error.message.startsWith("Cannot find package 'sidecar_sdk'")) throw error;
+    const gemini = join(homedir(), '.gemini');
+    const sdk = [
+      join(gemini, 'config'),
+      join(process.env.ANTIGRAVITY_APP_DATA_DIR || join(gemini, 'antigravity'), 'lib'),
+    ].map(root => join(root, 'node_modules', 'sidecar_sdk', 'index.mjs')).find(file => existsSync(file));
+    if (!sdk) throw error;
+    return import(pathToFileURL(sdk).href);
+  });
   const app = new SidecarApp();
   app.page('/', () => new Response(readFileSync(join(HERE, 'index.html'), 'utf8'), { contentType: 'text/html' }));
   app.page('/logo.svg', () => new Response(readFileSync(join(HERE, '../../assets/logo.svg'), 'utf8'), { contentType: 'image/svg+xml' }));

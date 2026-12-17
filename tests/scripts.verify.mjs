@@ -135,6 +135,33 @@ try {
   assert.equal(existsSync(rules), false);
   assert.equal((run('install').match(/Already installed/g) ?? []).length, pluginNames.length);
 
+  // Exercise direct startup through the actual installer links. Import-only tests skip the SDK.
+  const appData = join(home, 'app data');
+  for (const [sdkRoot, absolute] of [[join(home, '.gemini/config'), false], [join(appData, 'lib'), true]]) {
+    const sdk = join(sdkRoot, 'node_modules', 'sidecar_sdk');
+    mkdirSync(sdk, { recursive: true });
+    writeFileSync(join(sdk, 'index.mjs'), `
+      export class Response {}
+      export class SidecarApp {
+        page() {}
+        api() {}
+        run() { console.log('sidecar started'); }
+      }
+    `);
+    for (const name of pluginNames) {
+      const cwd = join(plugins, name, 'sidecars', name === 'workers-hub' ? 'hub' : name.replace('-worker', ''));
+      const { command, args } = JSON.parse(readFileSync(join(cwd, 'sidecar.json'), 'utf8'));
+      assert.equal(command, 'node');
+      const result = spawnSync(process.execPath, absolute ? [join(cwd, args[0])] : args, {
+        cwd, env: { ...env, NODE_OPTIONS: '', NODE_PATH: '', ANTIGRAVITY_APP_DATA_DIR: appData },
+        encoding: 'utf8', timeout: 5000,
+      });
+      assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+      assert.equal(result.stdout.trim(), 'sidecar started', name);
+    }
+    rmSync(sdk, { recursive: true });
+  }
+
   const staticMissing = run('doctor');
   assert.match(staticMissing, /OK +Plugin workers-hub: installed from this checkout/);
   assert.match(staticMissing, /WARN Antigravity config: missing/);
@@ -230,9 +257,12 @@ try {
   writeFileSync(updateCache, JSON.stringify({ checkedAt: Date.now(), latestVersion: '99.0.0', releaseUrl: 'https://example.test/release', source: 'release' }));
   const updateEnv = { ...override, AGY_WORKERS_NO_UPDATE_CHECK: '', AGY_WORKERS_UPDATE_CHECK: '1',
     AGY_WORKERS_CONFIG_DIR: join(root, 'update-config'), AGY_WORKERS_UPDATE_CACHE_FILE: updateCache };
-  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0 is available \(installed v0\.3\.0-beta\.3\)\. Run: git pull && bash scripts\/install\.sh --copy \(https:\/\/example\.test\/release\)/);
+  const installed = JSON.parse(readFileSync(join(override.AGY_PLUGINS_DIR, 'codex-worker', 'plugin.json'), 'utf8'));
+  const updateLine = () => run('doctor', [], 0, updateEnv).split('\n').find(line => line.startsWith('INFO Update:'));
+  const updateSuffix = 'Run: git pull && bash scripts/install.sh --copy (https://example.test/release)';
+  assert.equal(updateLine(), `INFO Update: agy-workers v99.0.0 is available (installed v${installed.version}). ${updateSuffix}`);
   writeFileSync(updateCache, JSON.stringify({ checkedAt: Date.now(), latestVersion: '99.0.0-beta.1', releaseUrl: 'https://example.test/release', source: 'release' }));
-  assert.match(run('doctor', [], 0, updateEnv), /INFO Update: agy-workers v99\.0\.0-beta\.1 \(beta, optional\) is available \(installed v0\.3\.0-beta\.3\)\./);
+  assert.equal(updateLine(), `INFO Update: agy-workers v99.0.0-beta.1 (beta, optional) is available (installed v${installed.version}). ${updateSuffix}`);
   assert.doesNotMatch(run('doctor', [], 0, { ...updateEnv, AGY_WORKERS_NO_UPDATE_CHECK: '1' }), /INFO Update:/);
   assert.doesNotMatch(run('doctor', ['--no-update-check'], 0, updateEnv), /INFO Update:/);
   writeFileSync(join(override.AGY_PLUGINS_DIR, 'dsh-worker', 'plugin.json'), 'modified');
