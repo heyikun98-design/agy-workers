@@ -507,6 +507,6 @@ for (const button of copyButtons) {
   assert.equal(button.classList.contains('copied'), true);
   assert.equal(button.title, 'Copied');
 }
-assert.deepEqual(copied, ['/codex-worker', '/dsh-worker', '/swarm']);
+assert.deepEqual(copied, ['/codex-worker', '/dsh-worker', '/teamwork']);
 
 console.log('[PASS] Hub quotas, stats, preference queues, mixed SVG flow, board, visible polling, timers, and clipboard');

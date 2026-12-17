@@ -60,7 +60,7 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
    ```text
    /codex-worker 找出并修复失败的测试，运行相关检查。
    /dsh-worker 检查项目中的一个小问题，并提出经过测试的修复。
-   /swarm /codex-worker 并行独立审查 API 和测试，报告发现并附上文件位置。
+   /teamwork /codex-worker 并行独立审查 API 和测试，报告发现并附上文件位置。
    ```
 
 在克隆目录运行 `bash scripts/uninstall.sh` 可卸载插件。使用 `bash scripts/uninstall.sh --with-rules` 可同时移除推荐规则文件。加 `--dry-run` 可预览。用户凭据和引擎数据会保留。
@@ -87,7 +87,7 @@ Swarm 可选目标验收以 `swarm init --contract <file>` 开始（`swarm run` 
 
 ## Demo 演示流程
 
-1. 在项目对话中派工：`/codex-worker 修复失败的测试并运行相关检查。` 并行任务可用 `/swarm /codex-worker` 分配互不重叠的工作。
+1. 在项目对话中派工：`/codex-worker 修复失败的测试并运行相关检查。` 并行任务可用 `/teamwork /codex-worker` 分配互不重叠的工作。
 2. 检查结构化 YAML 回执中的状态、证据及 Worker 或 worktree 信息；先处理阻塞或失败。
 3. 对写入型 Swarm，审查导出改动后再使用 `land --apply`，并检查落地回执。
 4. 在集成工作区运行 `node tests/verify.mjs` 和任务相关检查。

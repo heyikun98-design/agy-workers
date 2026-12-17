@@ -136,6 +136,6 @@ if [[ "$dry_run" == true ]]; then
 fi
 echo 'Next: open Antigravity and enable the worker plugins and optional Workers Hub under Customizations → Installed.'
 if [[ "$with_rules" == false ]]; then
-  echo 'Rerun with --with-rules for the /swarm override and 1x routing protection.'
+  echo 'Rerun with --with-rules for the /teamwork override and 1x routing protection.'
 fi
 echo 'Run bash scripts/doctor.sh, then bash scripts/doctor.sh --smoke.'

@@ -60,7 +60,7 @@ Follow docs/AI_SETUP.md to install and verify agy-workers on this machine. Prese
    ```text
    /codex-worker Find and fix the failing test; run the relevant checks.
    /dsh-worker Review this project for a small bug and propose a tested fix.
-   /swarm /codex-worker Independently review the API and tests, then report findings with file references.
+   /teamwork /codex-worker Independently review the API and tests, then report findings with file references.
    ```
 
 Run `bash scripts/uninstall.sh` from the clone to remove the plugins. Use `bash scripts/uninstall.sh --with-rules` to also remove the recommended rule files. Add `--dry-run` to preview. User credentials and engine data are retained.
@@ -87,7 +87,7 @@ The verification framework reads explicitly declared inputs inside the workspace
 
 ## Demo Walkthrough
 
-1. In a project conversation, dispatch `/codex-worker Fix the failing test and run relevant checks.` For parallel work, use `/swarm /codex-worker` with distinct assignments.
+1. In a project conversation, dispatch `/codex-worker Fix the failing test and run relevant checks.` For parallel work, use `/teamwork /codex-worker` with distinct assignments.
 2. Inspect the structured YAML receipt for status, evidence, and any worker or worktree details. Resolve blocked or failed work before proceeding.
 3. For a writing swarm, review the exported changes and use `land --apply` only after review; inspect the landing receipt.
 4. Run `node tests/verify.mjs` and any task-specific checks in the integration workspace.
