@@ -129,7 +129,7 @@ try {
   assert.equal(existsSync(home), false);
   const install = run('install');
   assert.match(install, /Customizations → Installed/);
-  assert.match(install, /--with-rules.*\/teamwork.*1x/);
+  assert.match(install, /--with-rules.*\/swarm.*1x/);
   assert.match(install, /bash scripts\/doctor\.sh --smoke/);
   assertLinks(pluginNames, plugins, join(repo, 'plugins'));
   assert.equal(existsSync(rules), false);
@@ -165,7 +165,7 @@ try {
   const staticMissing = run('doctor');
   assert.match(staticMissing, /OK +Plugin workers-hub: installed from this checkout/);
   assert.match(staticMissing, /WARN Antigravity config: missing/);
-  assert.match(staticMissing, /WARN Rule worker-swarm-routing\.md: missing;.*--with-rules.*\/teamwork/);
+  assert.match(staticMissing, /WARN Rule worker-swarm-routing\.md: missing;.*--with-rules.*\/swarm/);
   assert.match(staticMissing, /INFO Rule no-custom-agents\.md: optional rule missing/);
   assert.match(staticMissing, /INFO Rule worker-delegation-hygiene\.md: optional rule missing/);
   assert.match(staticMissing, /Optional Codex profiles: none/);

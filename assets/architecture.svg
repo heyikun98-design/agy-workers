@@ -1,9 +1,70 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 410" role="img" aria-labelledby="title desc">
-<title id="title">agy-workers architecture</title><desc id="desc">Antigravity delegates to Codex or DeepSeek workers, running single tasks or parallel swarms, followed by tiered verification and safe landing or cleanup.</desc>
-<rect width="1000" height="410" rx="20" fill="#101a30"/>
-<g font-family="system-ui, -apple-system, Segoe UI, sans-serif" text-anchor="middle">
-<g fill="#1b2b45" stroke="#52718f" stroke-width="2"><rect x="32" y="145" width="180" height="105" rx="14"/><rect x="264" y="86" width="185" height="72" rx="14"/><rect x="264" y="238" width="185" height="72" rx="14"/><rect x="503" y="64" width="202" height="82" rx="14"/><rect x="503" y="200" width="202" height="133" rx="14"/><rect x="755" y="128" width="213" height="144" rx="14"/></g>
-<g fill="none" stroke="#70e3c2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M212 180h24v-58h22m-8-7 8 7-8 7M212 215h24v59h22m-8-7 8 7-8 7M449 122h48m-8-7 8 7-8 7M449 274h48m-8-7 8 7-8 7M705 105h22v66h22m-8-7 8 7-8 7M705 266h22v-46h22m-8-7 8 7-8 7"/><path d="M449 140h23v86h25m-8-7 8 7-8 7M449 257h23v-135h25m-8-7 8 7-8 7" opacity=".55"/></g>
-<g fill="#f5f8ff" font-size="18" font-weight="700"><text x="122" y="183">Antigravity</text><text x="356" y="129">/codex-worker</text><text x="356" y="281">/dsh-worker</text><text x="604" y="102">Single</text><text x="604" y="237">Parallel Swarm</text><text x="861" y="169">Tiered Verification</text><text x="861" y="215">Safe land --apply</text><text x="861" y="246">/ kill</text></g>
-<g fill="#bbcee0" font-size="15"><text x="122" y="210">Orchestrator · 1x quota</text><text x="604" y="125">one task</text><text x="604" y="265">shared board.md</text><text x="604" y="288">isolated Git worktrees</text></g>
-</g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 500" width="1120" height="500" role="img" aria-labelledby="title desc">
+  <title id="title">agy-workers architecture and evidence gates</title>
+  <desc id="desc">Antigravity sets scope and accepts results. Workers Hub monitors both engines. Codex CLI and DeepSeek Harness can each run a focused task or join a persistent Swarm. Review the evidence and verdict before landing. Optional contracts verify the goal.</desc>
+  <rect width="1120" height="500" rx="22" fill="#101a30"/>
+  <g fill="none" stroke="#70e3c2" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M46 92 V148 M40 142 L46 148 L52 142"/>
+    <path d="M46 204 V266 M40 260 L46 266 L52 260"/>
+    <path d="M46 322 V394 M40 388 L46 394 L52 388"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#f5f8ff">
+    <g font-size="20" font-weight="700">
+      <g fill="#70e3c2">
+        <circle cx="46" cy="64" r="20"/>
+        <circle cx="46" cy="176" r="20"/>
+        <circle cx="46" cy="294" r="20"/>
+        <circle cx="46" cy="422" r="20"/>
+      </g>
+      <g fill="#101a30" text-anchor="middle">
+        <text x="46" y="71">1</text>
+        <text x="46" y="183">2</text>
+        <text x="46" y="301">3</text>
+        <text x="46" y="429">4</text>
+      </g>
+      <text x="82" y="71">Coordination</text>
+      <text x="82" y="183">Engines</text>
+      <text x="82" y="301">Execution</text>
+      <text x="82" y="416">Evidence &amp;</text>
+      <text x="82" y="442">safety gates</text>
+    </g>
+    <g fill="#1b2b45" stroke="#476282" stroke-width="1.5">
+      <rect x="238" y="18" width="500" height="92" rx="14"/>
+      <rect x="754" y="18" width="342" height="92" rx="14"/>
+      <rect x="238" y="130" width="421" height="92" rx="14"/>
+      <rect x="675" y="130" width="421" height="92" rx="14"/>
+      <rect x="238" y="242" width="254" height="104" rx="14"/>
+      <rect x="508" y="242" width="588" height="104" rx="14"/>
+      <rect x="238" y="366" width="858" height="114" rx="14" fill="#143339" stroke="#70e3c2"/>
+      <path d="M667 385 V461" stroke="#42716d"/>
+    </g>
+    <g text-anchor="middle">
+      <g font-size="23" font-weight="700">
+        <text x="488" y="56">Antigravity Coordinator</text>
+        <text x="925" y="56">Workers Hub</text>
+        <text x="449" y="168">Codex CLI</text>
+        <text x="885" y="168">DeepSeek Harness</text>
+        <text x="365" y="286">single</text>
+        <text x="802" y="274">swarm</text>
+      </g>
+      <g font-size="18" fill="#cfdeee">
+        <text x="488" y="86">Plan · Scope · Acceptance · 0 Custom Agents / 1x Quota</text>
+        <text x="925" y="86">Unified UI · Quota / Cost · Flow</text>
+        <text x="449" y="198" fill="#70e3c2">/codex-worker</text>
+        <text x="885" y="198" fill="#70e3c2">/dsh-worker</text>
+        <text x="365" y="317">One focused task</text>
+        <text x="802" y="303">Persistent board.md · Isolated Git worktrees</text>
+        <text x="802" y="328">Timeouts · wake --fresh</text>
+      </g>
+      <g font-size="20" font-weight="700" fill="#70e3c2">
+        <text x="452" y="401">receiptOutcome + review_verdict</text>
+        <text x="882" y="401">Fail-closed by default</text>
+      </g>
+      <g font-size="18">
+        <text x="452" y="431">SHIP · SHIP_WITH_NOTES · HOLD</text>
+        <text x="452" y="457">2-round review cap</text>
+        <text x="882" y="431">land · kill · prune</text>
+        <text x="882" y="457">Optional --contract · swarm verify</text>
+      </g>
+    </g>
+  </g>
+</svg>

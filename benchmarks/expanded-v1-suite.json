@@ -58,8 +58,8 @@
       "prompt": "Independently audit (1) plugins/codex-worker/bin/codex-dispatch.mjs (worktree landing, usage capture, error/blocked states) and (2) plugins/dsh-worker/bin/dsh-dispatch.mjs plus plugins/dsh-worker/sidecars/dsh/main.mjs (session lookup, usage/cost math, swarm coordination), then synthesize the findings into SWARM_AUDIT.md with exact file:line citations, severity-ranked findings, and a cross-engine parity table. Do not modify any tracked files or create commits, and clean up any spawned swarm workers before finishing.",
       "promptPrefixByGroup": {
         "A": "",
-        "B": "/teamwork /codex-worker /dsh-worker ",
-        "C": "/teamwork /codex-worker /dsh-worker "
+        "B": "/swarm /codex-worker /dsh-worker ",
+        "C": "/swarm /codex-worker /dsh-worker "
       },
       "acceptanceChecks": [
         "node --input-type=module -e \"import fs from 'node:fs'; import assert from 'node:assert/strict'; const txt=fs.readFileSync('SWARM_AUDIT.md','utf8'); assert.ok(txt.length>500); for (const s of ['codex-dispatch.mjs','dsh-dispatch.mjs','main.mjs']) assert.ok(txt.includes(s), 'missing '+s); assert.match(txt, /(:\\d+|L\\d+)/); assert.match(txt, /\\|/);\"",

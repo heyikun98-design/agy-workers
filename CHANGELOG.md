@@ -4,6 +4,15 @@ Notable changes to agy-workers are recorded here.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
+- Antigravity restored `/swarm` for message-board Swarms. Worker skills, sidecar command buttons, setup and design docs, benchmarks, and installer and doctor checks now use `/swarm` again. Routing rules still intercept both `/swarm` and `/teamwork` when paired with a worker command.
+- Separate optional `review_verdict` and `remaining_risks` from execution status and landing eligibility in both workers. Surface them in compact results, batch summaries and fresh-session handoffs (`dba0b7e`).
+- Give coordinators a default two-round review budget per goal, separate from execution retries. Require a real round trip for shared interfaces before R1, allow one bounded repair batch, then stop after a focused R2 (`dba0b7e`).
+- Rework the English and Chinese READMEs and architecture diagram around evidence, safe landing, Workers Hub and optional goal verification. Update the AI setup guide for all three plugins, OpenCode Go and required versus optional skipped checks.
+- Fix `sidecar_sdk` loading for symlinked installs of `codex-worker`, `dsh-worker` and `workers-hub` (`da61484`). Detect the entry point with `import.meta.main` or `realpathSync`. If the package is missing, try `~/.gemini/config/node_modules/sidecar_sdk/index.mjs` then `${ANTIGRAVITY_APP_DATA_DIR:-~/.gemini/antigravity}/lib/node_modules/sidecar_sdk/index.mjs`.
+- Align all three plugin manifests at stable `0.3.0`, superseding `0.3.0-beta.1`–`0.3.0-beta.5`.
+
 ## [0.3.0-beta.3] - 2026-12-14
 
 - Validate the links and engine-specific Bash array examples in both dispatch references. Missing references and empty examples now fail the contract check.

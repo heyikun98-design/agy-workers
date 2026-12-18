@@ -1,12 +1,12 @@
 ---
 name: codex-worker
-description: Delegate a scoped task to local Codex only on explicit /codex-worker or /codex-worker:codex-worker invocation. Use the plugin dispatcher for parallel work with /teamwork.
+description: Delegate a scoped task to local Codex only on explicit /codex-worker or /codex-worker:codex-worker invocation. Use the plugin dispatcher for parallel work with /swarm.
 disable-model-invocation: true
 ---
 
 # Codex Worker
 
-Use the current on-disk skill when explicitly invoked. Within runtime and permission boundaries, current user instructions take priority over skill defaults. With `/teamwork`, use `codex-dispatch.mjs swarm`. Do not wrap workers in native Gemini Swarm or load its helpers. A separate Google or Claude subtask requires explicit assignment. No recursive dispatch or custom agents. Cross-engine work requires explicit authorization for both engines.
+Use the current on-disk skill when explicitly invoked. Within runtime and permission boundaries, current user instructions take priority over skill defaults. With `/swarm` (or `/teamwork`), use `codex-dispatch.mjs swarm`. Do not wrap workers in native Gemini Swarm or load its helpers. A separate Google or Claude subtask requires explicit assignment. No recursive dispatch or custom agents. Cross-engine work requires explicit authorization for both engines.
 
 ## Delegate
 

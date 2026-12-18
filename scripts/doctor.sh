@@ -135,7 +135,7 @@ check_rules() {
   if [[ -f "$rules_dir/worker-swarm-routing.md" ]]; then
     echo 'OK   Rule worker-swarm-routing.md: installed'
   else
-    echo 'WARN Rule worker-swarm-routing.md: missing; run bash scripts/install.sh --with-rules to keep /teamwork routed to worker plugins instead of native Swarm.'
+    echo 'WARN Rule worker-swarm-routing.md: missing; run bash scripts/install.sh --with-rules to keep /swarm routed to worker plugins instead of native Swarm.'
   fi
   for name in no-custom-agents.md worker-delegation-hygiene.md; do
     if [[ -f "$rules_dir/$name" ]]; then

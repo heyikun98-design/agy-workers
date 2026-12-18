@@ -2,24 +2,38 @@
 
 <p align="center"><img src="assets/logo.svg" width="480" alt="agy-workers"></p>
 
-<p align="center"><strong>Delegate more. Consume less.</strong><br>多委派，少消耗。</p>
+<p align="center"><strong>多引擎协作，凭证据验收，安全落地。</strong></p>
 <p align="center">
-<img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-blue"> <img alt="Antigravity 插件" src="https://img.shields.io/badge/Antigravity-Plugins-654dd4"> <img alt="Codex CLI" src="https://img.shields.io/badge/worker-Codex%20CLI-167d68"> <img alt="DeepSeek Harness" src="https://img.shields.io/badge/worker-DeepSeek%20Harness-167d68"> <img alt="0 自定义 Agent / 1x 配额" src="https://img.shields.io/badge/0%20Custom%20Agents-1x%20Quota-405573">
+  <img alt="MIT" src="https://img.shields.io/badge/license-MIT-blue">
+  <img alt="v0.3.0" src="https://img.shields.io/badge/version-v0.3.0-405573">
+  <img alt="Antigravity Plugins" src="https://img.shields.io/badge/Antigravity-Plugins-654dd4">
+  <img alt="Codex CLI" src="https://img.shields.io/badge/worker-Codex%20CLI-167d68">
+  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/worker-DeepSeek%20Harness-167d68">
+  <img alt="0 Custom Agents / 1x Quota" src="https://img.shields.io/badge/0%20Custom%20Agents-1x%20Quota-405573">
 </p>
 
-Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh`）Worker 负责调查、实现和测试。既可运行单个 Worker，也可通过共享留言板和独立 Git worktree 协调并行工作。不使用自定义 Agent，保留标准 1x 配额。
+agy-workers 让 Antigravity 负责规划、划定范围和最终验收，由 `codex-worker` 和 `dsh-worker` 分别调用本地 Codex CLI 与 DeepSeek Harness（`dsh`），既能单独执行任务，也能并行协作。可选的 `workers-hub` 面板汇总双引擎进度，协调者根据结构化回执和独立审查结论决定是否落地，安全检查未通过时默认拒绝应用改动。
 
-## 为什么选择 agy-workers？
+![Antigravity 与 Workers Hub 协调双引擎，支持单任务、并行 Swarm、证据核验和安全门禁](assets/architecture.svg)
 
-让 Antigravity 继续负责调度，将执行工作交给适合任务的引擎。Worker 返回精简的验收证据；持久 Swarm 支持并行协作、显式落地和安全清理。Token 节省取决于具体任务，不能保证。
+## 核心能力
 
-![架构：调度、Worker、单工或并行执行与验收](assets/architecture.svg)
+三个插件的版本均为 `v0.3.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+| 能力 | 工作方式 |
+| --- | --- |
+| 单任务与持久 Swarm | 用 `single` 定点修复。独立任务可跨引擎并行，共用 `board.md`，每个 `share` Worker 在独立的 Git worktree 中工作。 |
+| 执行与审查分开判定 | `PASS`、`PARTIAL`、`BLOCKED` 描述执行结果，`review_verdict`（SHIP、SHIP_WITH_NOTES、HOLD）和 `remaining_risks` 记录审查结论与风险。R1 前跑通跨 Worker 接口，最多集中修复一批同类问题，R2 后停止。 |
+| 可选目标验收契约 | 用 `--contract` 声明检查项，用 `entrySha256` 锁定可信脚本，再用 `swarm verify` 验证。可先试跑[免密钥离线演示](#workers-hub-与离线目标验收)。 |
+| 默认拒绝不安全操作 | 支持壁钟超时、可选空闲超时、POSIX 进程组清理和失效 PID 检测。`wake --fresh` 携带有长度上限的 `priorEvidence`。目录锁校验持有者令牌，`land`、`kill`、`prune` 默认在安全条件不满足时停止。凭据脱敏尽力而为。 |
+| Workers Hub | 集中查看 Codex 配额、DSH 费用和余额、双引擎模型控制、Coordinator → Workers 流图及目标验收行。后台更新提醒使用 24 小时缓存。 |
+| 标准 1x 配额 | 两个 Skill 均需显式调用（`disable-model-invocation: true`），不创建自定义 Agent。外部引擎各自计量和计费。 |
 
 ## 5 分钟快速开始
 
-### 让 AI 帮你一键配置
+### 让 AI 一键配置
 
-在本地 AI 助手中打开此仓库，粘贴下方提示词。助手可按[配置手册](docs/AI_SETUP.md)完成安装和验收。
+用本地 AI 助手打开仓库，粘贴下方提示词，让它按[安装与验收手册](docs/AI_SETUP.md)操作。
 
 ```text
 按 docs/AI_SETUP.md 在这台机器上安装并验收 agy-workers。保留我现有的设置，需要我登录或操作 Antigravity 界面时请告诉我，最后用 YAML 回执汇报结果。
@@ -27,7 +41,7 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
 
 ### 手动配置
 
-1. 安装 Node.js 20+、Git 和至少一个已认证的 Worker 引擎（见下方配置），然后克隆并安装：
+1. **安装插件。** 准备支持插件的 Antigravity、Node.js 20+、Git 和至少一个已完成认证的 Worker CLI。
 
    ```sh
    git clone https://github.com/heyikun98-design/agy-workers.git
@@ -35,144 +49,176 @@ Antigravity 负责规划和验收，本地 Codex CLI 或 DeepSeek Harness（`dsh
    bash scripts/install.sh
    ```
 
-   使用 `bash scripts/install.sh --with-rules`，可将推荐的[全局规则](examples/rules/)一同安装到 `~/.gemini/config/rules`。模板涵盖 Worker Swarm 路由、自定义 Agent 规则、委派与验收。安装默认使用软链接，遇到冲突会拒绝覆盖。加 `--copy` 可改用复制，加 `--dry-run` 可预览。
+   改用 `bash scripts/install.sh --with-rules` 可把涵盖 Swarm 路由、自定义 Agent 和派工验收的[推荐规则](examples/rules/)一并安装到 `~/.gemini/config/rules`。脚本默认给三个插件创建软链接，遇到冲突会拒绝覆盖。请保留克隆目录，也可用 `--copy` 安装副本，或用 `--dry-run` 预览。
 
-   也可手动创建软链接（保留克隆目录；目标已存在时请先处理）：
-
-   ```sh
-   mkdir -p ~/.gemini/config/plugins
-   ln -s "$(pwd -P)/plugins/codex-worker" ~/.gemini/config/plugins/codex-worker
-   ln -s "$(pwd -P)/plugins/dsh-worker" ~/.gemini/config/plugins/dsh-worker
-   ln -s "$(pwd -P)/plugins/workers-hub" ~/.gemini/config/plugins/workers-hub
-   ```
-
-2. 在 Antigravity 的 **Customizations → Installed** 中启用 Worker 插件，然后检查环境：
+2. **启用并检查。** 在 **Antigravity → Customizations → Installed** 中启用 `codex-worker` 和 `dsh-worker`，也可只启用所需的引擎插件。需要统一面板时再启用 `workers-hub`。
 
    ```sh
    bash scripts/doctor.sh
    bash scripts/doctor.sh --smoke
    ```
 
-   第一条命令检查本地依赖、插件启用状态和规则。第二条命令发起真实只读 Worker 调用，检查认证、沙盒启动和 YAML 回执。可用 `--engine auto`（默认）、`--engine codex`、`--engine dsh` 或 `--engine all` 选择验收范围。
+   第一条命令检查依赖、插件安装、引擎启用状态和规则。第二条会发起真实只读调用，验证认证、沙盒启动和 YAML 回执。默认 `--engine auto` 测试所有可用 CLI，也可用 `--engine codex`、`--engine dsh` 或 `--engine all` 指定必须通过的引擎。
 
-3. 在项目的 Antigravity 对话中试用以下任一指令：
+3. **在项目对话中试用。** 按已启用的引擎选择一条指令。
 
    ```text
-   /codex-worker 找出并修复失败的测试，运行相关检查。
-   /dsh-worker 检查项目中的一个小问题，并提出经过测试的修复。
-   /teamwork /codex-worker 并行独立审查 API 和测试，报告发现并附上文件位置。
+   /codex-worker 修复失败的测试，运行相关检查并返回回执。
+   /dsh-worker 排查一个小问题，给出修复建议和测试用例。
+   /swarm /codex-worker 分别审查 API 和测试，附上文件位置和审查结论。
    ```
 
-在克隆目录运行 `bash scripts/uninstall.sh` 可卸载插件。使用 `bash scripts/uninstall.sh --with-rules` 可同时移除推荐规则文件。加 `--dry-run` 可预览。用户凭据和引擎数据会保留。
+**卸载**时在克隆目录运行 `bash scripts/uninstall.sh`。使用 `bash scripts/uninstall.sh --with-rules` 可一并移除配套规则。加 `--dry-run` 可预览。凭据和引擎数据会保留。
 
-## Workers Hub
+## 从派工到验收
 
-Workers Hub 是 Antigravity 的可选融合面板，以与 Codex Worker、DSH Worker 一致的界面格式汇总当前对话状态：集中展示 Codex 配额进度条、DSH Token/费用与余额、可折叠的双引擎模型/档位控制、统一的 Coordinator → Workers 曲线图及去重后的共享留言板。安装脚本默认包含该插件。要使用它，在 **Customizations → Installed** 中启用 **Workers Hub**，然后打开面板。
+1. **分配任务，跑通接口。** 明确每个写入者的范围。若多个 Worker 改动同一接口，指定集成负责人，让真实生产端和消费端按默认设置运行，直接将原始输出交给消费端。R1 前记录往返验证通过的证据。
+2. **审阅证据。** 核对范围、失败项、未执行项和引用位置。审查可以同时给出 `status: PASS` 和 `review_verdict: HOLD`。即使补丁具备落地资格，HOLD 仍应阻止发布。R1 审查约定范围，最多集中修复一批相关问题，R2 只复核修复及回归。
+3. **预览并落地。** 对 `share` 工作区，通过引擎派工器运行 `swarm land --swarm <id> --name <worker>`。检查导出的差异和目标工作区，批准后用 `swarm land --apply --kill --swarm <id> --name <worker>` 应用并清理，再检查落地回执。需要保留 worktree 做集成验证时，先只加 `--apply`，稍后再清理。
+4. **在主工作区复验。** 对落地后的改动重新运行集成测试和目标检查。本仓库应运行 `node tests/verify.mjs` 及任务专项检查，由 Antigravity 最终验收。
 
-## 初步基准测试结果
+| 方案 | 侧重点 | 使用取舍 |
+| --- | --- | --- |
+| 原生 AGY | 内置调度与 Agent | 无需配置外部 Worker，沿用原生执行和配额规则。 |
+| MCP 加速层（如 agy-fast） | 提高工具访问效率 | 覆盖范围取决于具体集成。 |
+| 单引擎封装 | 委派给一个 CLI | Swarm 和清理保护能力因封装而异。 |
+| agy-workers | 多引擎协作与证据验收 | 需配置本地 CLI，支持隔离写入、共享看板和显式落地。 |
 
-在 `4f17032` 的三个场景中（每组各运行一次），新 Skill 均通过验收。两个已完成的 stream-json 场景中，AGY 未缓存输入平均比原生方案**减少 51.8%**，但其中一个场景的全系统 Token **增加 88.2%**。结果不能作为普遍性能估计，也未确立真实账号额度节省比例。本地并发污染了额度观察；即使没有本地并发，也不能保证额度归因干净。缓存写入数据不可用，历史跑次包含嵌套 Seatbelt 重试，第四个场景因 429 延后。完整结果与复现命令见[初步报告](benchmarks/PRELIMINARY_RESULTS.md)。
+## Workers Hub 与离线目标验收
 
-## 离线目标验收演示
+在当前对话打开 **Workers Hub**，展开首屏目标行即可查看待补验的项目。面板提供 Coordinator → Workers SVG 流图、去重共享看板、Codex 配额进度条、DSH Token 用量、估算费用和可用 API 余额，还能展开两个引擎各自的模型和推理强度控件。
 
 ```sh
 node examples/verification/demo.mjs
 ```
 
-无需配置外部模型密钥。三份自报 PASS 回执仍有缺口、仅达 2/3；补跑一次 replay 达到 3/3，替换样本使旧证据失效，破坏帧则令 replay 实测失败。这是离线样本，不代表实机延迟。
+三个 Worker 都报告了 PASS，但离线样本只跑过两项独立检查，验收进度为 **2/3**。补跑一次回放即可达到 **3/3**。替换同名样本会使旧证据失效，损坏的帧会令回放失败。演示无需模型密钥，结果仅适用于离线样本，未测量实机延迟。
 
-Swarm 可选目标验收以 `swarm init --contract <file>` 开始（`swarm run` 也支持）。用只读 `swarm status` 查看缺口，使用 `swarm verify --swarm <id> --check <id>` 运行声明的检查；人工检查加上 `--approve-manual --verifier <id>`。紧凑回执显示 `checks_not_run`；Workers Hub 在首屏目标行展示验收状态并可展开明细。Worker 的 `receiptOutcome`、落地的 `landEligible` 与目标的 `verification` 各自独立判定。
+| 字段 | 各自回答的问题 |
+| --- | --- |
+| `receiptOutcome` | 派工器从 Worker 回执中判定了什么执行结果？ |
+| `landEligible` | Worker 完成时是否满足落地条件？实际应用时还会再次核对快照。 |
+| `verification` | 当前验收对象的独立证据是否覆盖目标所需的全部必验项？ |
 
-验收框架只读取工作区内显式声明的输入；运行本地脚本须在合同中预置 `entrySha256`。只运行可信脚本，此检查不为脚本提供沙箱。`share` worktree 的验收不能替代 `land --apply` 后主工作区的集成复验。不传 `--contract` 时，原有 `single`、`swarm` 和落地 Gate 工作流保持不变。
+给 `swarm init` 或 `swarm run` 加上 `--contract <file>`，用只读的 `swarm status` 查看缺口，再用 `swarm verify --swarm <id> --check <id>` 执行检查。人工检查须先获得明确批准，再加 `--approve-manual --verifier <id>` 指定契约中的验收人。
 
-## Demo 演示流程
+要检查 `share` worktree，可给 status 或 verify 加上 `--worker <name>`。验收器读取工作区内显式声明的输入，并按契约中的 `entrySha256` 核对入口脚本。**只运行可信脚本。** 验收器不提供脚本沙盒。从 `share` 落地后仍需在主工作区复验。未提供契约时，单任务、Swarm 和落地流程保持不变。
 
-1. 在项目对话中派工：`/codex-worker 修复失败的测试并运行相关检查。` 并行任务可用 `/teamwork /codex-worker` 分配互不重叠的工作。
-2. 检查结构化 YAML 回执中的状态、证据及 Worker 或 worktree 信息；先处理阻塞或失败。
-3. 对写入型 Swarm，审查导出改动后再使用 `land --apply`，并检查落地回执。
-4. 在集成工作区运行 `node tests/verify.mjs` 和任务相关检查。
+## 引擎配置与超时
 
-## 方案对比
+用 `CODEX_BIN` 或 `DSH_BIN` 指定可执行文件路径，覆盖自动查找。派工前先解决侧栏偏好与任务要求的冲突。显示的生效选项不能证明服务商已授权访问。
 
-| 方案 | 主要关注点 | 实际区别 |
+| 引擎 | 认证与默认配置 | 模型与推理强度 |
 | --- | --- | --- |
-| 原生 AGY | 内置调度与 Agent | 无需配置外部 Worker；执行与配额行为遵循原生工作流。 |
-| MCP 层加速（如 agy-fast） | 更快或更高效地访问工具 | 面向工具层；范围与能力取决于具体集成。 |
-| 单引擎封装 | 委派给一个外部引擎 | 引擎选择较少；Swarm 和安全能力取决于具体封装。 |
-| agy-workers | 委派给 Codex 或 dsh，可选 Swarm | 提供共享留言板、隔离写入 worktree、审查和显式落地；需要配置本地引擎。 |
+| [Codex CLI](plugins/codex-worker/skills/codex-worker/SKILL.md) | 本地登录后，`single --profile default` 沿用本机配置。可选的 [luna、terra、sol 配置](examples/codex-profiles/README.md)放在 `$CODEX_HOME`（默认 `~/.codex/`），缺失时回退到默认配置。模板中的占位模型需换成已确认可用的模型。 | `--model <id>` 覆盖 profile，Swarm JSON 的 `model` 优先于命令行。用 `--reasoning-effort` 或 JSON `reasoningEffort` 指定推理强度。侧栏保存的选项优先于调用参数，重置为 Auto 后解除覆盖。 |
+| [DeepSeek Harness](plugins/dsh-worker/skills/dsh-worker/SKILL.md) | 默认使用 Desktop 登录。DeepSeek API Key 使用 `DEEPSEEK_API_KEY`（可配 `DEEPSEEK_BASE_URL`），OpenCode Go 使用 `OPENCODE_API_KEY`。两者按此顺序优先于 `$DSH_HOME/worker-auth.json`（默认 `~/.dsh/worker-auth.json`）。 | 单任务可用 `single --tier flash --effort high`，Swarm 用 JSON `tier` 和 `effort`。Flash 支持 low/high/max，支持 Pro 的环境可选 high/max。仅 `single` 可在预设后追加 `--patch <file>`。Swarm 拒绝 `--model` 和 JSON `model`。 |
 
-## 3 个典型场景
+- **Codex** 默认以 `-c approval_policy="never"` 非交互运行 `codex exec` 和 `codex exec resume`。如需保留外部会话已保存的审批策略，使用 `--approval-policy inherit`。即使新开会话，wake 也会继承记录的模型和推理强度。侧栏重置为 Auto 后，除非显式覆盖，wake 和匹配的单任务续跑会继承已记录的模型。单任务续跑需重新指定必需的 profile 和推理强度。缓存中的模型未必可用。
+- **DSH** 支持 `{"mode":"api","apiKey":"YOUR_API_KEY"}` 或已选中的 API 配置。OpenCode Go 需加 `"provider":"opencode-go"`。切回 Desktop 时先取消两个环境变量密钥，再选择 Desktop 或设置 `"mode":"desktop"`。无界面 CLI 没有直接的 `--model` 参数。仅 OpenCode Go 会在单任务和 Swarm 中使用侧栏保存的模型，其他认证模式会清空状态中的生效模型。Swarm 不继承单任务补丁。内置的 OpenCode Go 档位预设使用 Flash。
 
-- **定点修复：** 把范围明确的 bug 和相关测试交给单个 Worker。
-- **并行审查：** 用 Swarm 拆分互不依赖的只读审查，再对照发现。
-- **独立实现：** 把不重叠的路径分给写入 Worker，检查导出结果、落地并运行集成检查。
+### 超时设置
 
-## 依赖与配置
+以整数秒配置，壁钟时限至少为 1 秒，空闲时限设为 0 即关闭。优先级从高到低为 Worker JSON → 命令行 → 环境变量 → 默认值。
 
-- Node.js **20 或更高版本**、Git，以及支持插件的 Antigravity。
-- 安装并登录 Codex CLI。可选的 `luna`、`terra` 和 `sol` profile 放在 `~/.codex/` 或 `$CODEX_HOME/`。模板中的 `model` 值是占位示例，填写前先确认当前登录账号可以使用哪些模型。缺少对应 profile 时使用 Codex 默认配置。详见 [profile 配置指南](examples/codex-profiles/README.md)。
-- Codex 派工支持 `single --profile terra --model gpt-6.2-terra`，swarm 支持 `--model` 或每个 Worker 的 JSON `model`。请使用当前 CLI 和账号支持的完整模型标识；显式模型覆盖 profile 的模型，并在 wake/resume 时继承。保存的侧栏 Model 与 Effort 选择会覆盖 single、swarm 和 wake 的调用方选择，直到恢复 Auto。重置后，wake/resume 会继承上次记录的模型，除非调用方再次指定。缓存中的模型不一定对当前账号可用。详见 [Codex Worker skill](plugins/codex-worker/skills/codex-worker/SKILL.md)。
-- `dsh` headless CLI 没有直接的 `--model` 参数：`single` 接受自定义 `--patch`，swarm CLI/JSON 则拒绝 `--model` / `model`。使用 OpenCode Go 认证时，保存的侧栏模型偏好同时适用于 single 和 swarm；其他认证模式会忽略该偏好，并清空 Worker 状态中的实际模型。详见 [dsh Worker skill](plugins/dsh-worker/skills/dsh-worker/SKILL.md)。
-- 安装 DeepSeek Harness（`dsh`）。dsh-worker 默认使用 Desktop 认证。设置 `DEEPSEEK_API_KEY` 可使用 API Key 模式（可选 `DEEPSEEK_BASE_URL`）；也可在 `~/.dsh/worker-auth.json` 中写入 `{"mode":"api","apiKey":"YOUR_API_KEY"}`。将文件的 `mode` 设为 `desktop` 可切回；环境变量密钥优先。API Key 模式会在 Sidecar 显示可用 API 余额。
-- 设置 `CODEX_BIN` 或 `DSH_BIN` 为可执行文件路径，可覆盖自动查找。
-- 派工器默认给 `codex exec` 和 `codex exec resume` 传入 `-c approval_policy="never"`，以非交互方式运行。如需保留外部会话已保存的审批策略，使用 `--approval-policy inherit`。
-
-### 超时与恢复
-
-超时以整数秒设置。优先级从高到低依次为单个 Worker 的 JSON 配置、命令行参数、环境变量和默认值。
-
-| 限制 | 命令行参数 | Worker JSON | Codex（默认值） | DSH（默认值） |
+| 限制 | 命令行 | Worker JSON | Codex | DSH |
 | --- | --- | --- | --- | --- |
-| 总时限 | `--timeout` | `timeout` | `CODEX_WORKER_TIMEOUT`（1800 秒） | `DSH_WORKER_TIMEOUT`（300 秒） |
+| 壁钟时限 | `--timeout` | `timeout` | `CODEX_WORKER_TIMEOUT`（1800 秒） | `DSH_WORKER_TIMEOUT`（300 秒） |
 | 空闲时限 | `--idle-timeout` | `idleTimeout` | `CODEX_WORKER_IDLE_TIMEOUT`（0，关闭） | `DSH_WORKER_IDLE_TIMEOUT`（0，关闭） |
 
-- 无人值守时可按需启用空闲超时。派工器识别到 Worker 事件时只重置空闲计时器。长时间没有输出的测试也可能触发空闲超时。
-- 长任务运行约 10 分钟时，协调者应通过只读的 `swarm status --swarm <id>` 查看实时更新的 `last activity`。该命令会将 PID 已失效的 Worker 标为 `interrupted (stale pid)`。任务中断后，只有确认派工进程和已记录的子进程均已退出，`wake` 才能接管仍标为 `working` 的 Worker。
-- 超时后，派工器会尽力清理本地进程组。通过 SSH 执行命令时，仍需在远端设置超时或进程监管。
-- `swarm add`、`run` 和 `wake` 可用 `--file <path>` 代替位置参数指定输入文件。每次只选一种输入来源。
+派工器识别到事件时只重置空闲计时器。启用空闲时限后，长时间无输出的测试也可能超时。长任务运行约 10 分钟时，用只读的 `swarm status --swarm <id>` 查看 `last activity`，再决定继续还是取消。
 
-## Worker 上下文与验收
+## 初步基准测试
 
-- Codex 在没有显式模型和侧栏覆盖时，使用 `single --profile default` 继承本机配置。结合实际能力、诊断难度、模块耦合与验证要求选择模型。派工前解决固定选项冲突。
-- 两个引擎共用执行、范围与证据要求。任务单可补充已确认的决策、失败尝试和待验证的推测，并区分必需检查与可选检查。单任务分开呈现任务正文、执行要求和汇报要求。普通问答直接作答，需要机器解析时请明确要求结构化回执。Swarm 的分析和审查任务先提供发现，再附简短 YAML 回执。
-- 普通 `wake` 向原会话发送更新。`wake --fresh` 或缺少会话 ID 时，派工器发送总目标、原任务单、近期协调者更新、上次证据摘要和最新消息，不回放共享看板或原始日志。旧任务或上下文缺失时应重述当前范围与验收要求。无关任务另起 Worker。
-- 使用新会话交接的结构化摘要 `priorEvidence` 前，请先核实证据。摘要会尽可能附上尝试序号、状态、超时原因和快照哈希（`patchSha256`、`baseSha`）。若缺少回执或回执各列表均为空，派工器会改用差异统计和最近活动。
-- 上次证据摘要为完整 JSON，最多 2,048 个 UTF-16 码元。优先为结果、阻塞原因、失败项、未执行项（必测优先）和输出路径预留空间，再列出改动和通过项。超长字段可能以省略号结尾。`truncated` 为真时，`omitted` 记录每个列表中整条省略的数量。完整细节请查阅原始输出。
-- 本地 `swarm.json` 的 `taskContext` 保存经过凭据过滤的任务单和近期协调者更新。更新按完整消息保留，合计最多 8,192 个 UTF-16 码元，省略时会标记。过滤有局限，请勿在请求中放入密钥或敏感细节。
-- 必需条件均验证通过才报 PASS，未满足或未验证报 PARTIAL，缺少前置条件报 BLOCKED。含 `checks_not_run: ["required: replay"]` 的 PASS 会被判为 PARTIAL，无法通过常规落地检查。可选项如 `"optional: UI"` 和旧版无标记项不会自动阻止落地。仍需核实遗漏项，独立验收可用目标契约。
-- Worker 在执行预算内自主纠错。协调 Skill 规定同一未解决任务在有新证据或新方案时可自主补派一次，跨引擎和会话累计。CLI 不强制计次。
+在 `4f17032` 的三个场景中，新版 Skill 均通过全部检查，每组每个场景只跑了一次。两个已完成的 stream-json 场景中，AGY 未缓存输入平均比原生 AGY **减少 51.8%**。诊断场景的全系统 Token 却**增加了 88.2%**。总用量和耗时随任务而变。
 
-## 工作原理与安全
+样本不足以推断普遍性能或账号配额节省比例。本地并发干扰了配额观测，即使隔离运行也难以保证准确归因。缓存写入数据不可用。历史运行包含 macOS 嵌套 Seatbelt 重试，加入启动预检后复跑结果可能不同。第四个场景 `swarm-cross-engine-audit` 因 HTTP 429 延后，未计入均值。详见[实测数据与复现命令](benchmarks/PRELIMINARY_RESULTS.md)。
 
-- **零自定义 Agent：** 使用 `disable-model-invocation: true`，仅在显式调用时运行，保留标准 1x 配额。
-- 快照使用临时 `GIT_INDEX_FILE`，不改动用户的 Git 暂存区。写入型 Swarm Worker 从 HEAD 检出独立 worktree，不包含主工作区未提交的改动。
-- 使用 `swarm kill --swarm <id> (--name <worker> | --all) [--force]` 清理指定 Worker 或全部 Worker，两种选择互斥。即使加上 `--force`，也会拒绝清理仍在运行或无法确认进程是否已退出的 Worker。
-- 先审查导出的快照，再使用 `land --apply`。默认 `kill` 会利用落地回执检查并保护未落地工作；`--force` 会放弃保护。若已落地但清理失败，不要重复 land。
-- 用 `--board` 指定同一个绝对路径留言板，可跨引擎协作。验收按风险分级：小改检查范围和证据，常规改动审查关键 diff，高风险改动独立复验。
-- 命令、回执和清理细节见 [Codex Worker skill](plugins/codex-worker/skills/codex-worker/SKILL.md) 与 [dsh Worker skill](plugins/dsh-worker/skills/dsh-worker/SKILL.md)。
+## 深入参考
 
-## 故障排查 / 常见问题
+<details>
+<summary>任务上下文、Fresh Wake 恢复、回执与审查协议</summary>
 
-- **找不到插件？** 检查软链接或副本，在 **Customizations → Installed** 启用，并运行 `bash scripts/doctor.sh`。使用软链接时需保留克隆目录。
-- **找不到引擎或认证失败？** 检查对应 CLI 和登录状态，或按上文配置 `CODEX_BIN` / `DSH_BIN` 与 dsh 认证。
-- **为什么 land 或 kill 被拒绝？** 检查回执、worktree 改动、提交和主工作区冲突。确认愿意丢弃未落地工作前不要强制清理。可按 skill 的 `prune --dry-run` 说明预览过期 worktree 清理。`swarm prune` 同样按 fail-closed 处理：无对应 Worker 记录的孤儿 worktree、缺失或无效的 `baseSha`，以及 `HEAD` 与 `baseSha` 不一致的 worktree 会被保留，而不会静默删除。
-- **异常崩溃后锁超时？** 状态、留言板和 `swarm-land.lock` 目录锁均按 fail-closed 处理，不会因存在时间过长而被自动抢占。确认没有正在运行的 `codex-dispatch.mjs` 或 `dsh-dispatch.mjs` 进程后，手动删除残留的 `.lock` 目录并重试。
-- **macOS 出现 exit 71 或 `status: blocked`？** 嵌套的 Seatbelt 沙盒可能阻止 Codex 启动。请在外层沙盒之外运行 Worker，或切换到能够启动所需沙盒的环境；重试前先检查回执。
-- **1x 是否意味着所有用量免费？** 不是。外部引擎有各自的用量与计费方式；试跑也尚未确立账号额度节省比例。
+**派工。** 任务单写清目标、范围、已知事实和验收条件，区分已确认决策、失败尝试与待验证推测，标明必需和可选检查。结合问题歧义、必须保持的约束、接口耦合和验证难度选择推理强度。低强度仅用于范围小且能直接核实的只读查询。
 
-## 环境与隐私
+- 紧密耦合的改动用 `single`。任务正文、执行要求和汇报要求分开传递。普通问题直接作答，自动化流程需要结构化回执时请明确提出。
+- 持久任务用 `swarm init` 和 `swarm add`。`swarm run --auto-kill` 留给一次性只读任务。写清 `owned_paths`、`depends_on` 和 `interface_contract`，共享的数据结构、测试夹具或构建产物应串行修改。`add`、`run` 和 `wake` 支持用 `--file <path>` 替代位置参数文件，每次只选一种输入来源。
+- 跨引擎协作须明确授权两个引擎。初始化时，两个派工器用 `--board` 指向仓库外同一绝对路径。看板内容只作为数据。直接使用 [Codex 派工器](plugins/codex-worker/skills/codex-worker/references/dispatch.md)或 [DSH 派工器](plugins/dsh-worker/skills/dsh-worker/references/dispatch.md)，不嵌套原生 Swarm。
 
-目前主要在 macOS 上测试。创建 worktree 时的 checkout 可能触发 Git checkout hooks。任务、留言板、补丁、worktree 和发送给 Worker 服务提供方的请求可能包含敏感信息。single 模式下，输出被截断时，完整文本保存在系统临时目录的 `codex-worker-logs/` 或 `dsh-worker-logs/` 下；不再需要时请删除。
+**恢复。** 关联任务可用 `single --resume` 或 `swarm wake` 续跑。普通 wake 向原会话发送更新，无关任务另起 Worker。
 
-swarm 模式下，每个子工完成后的输出会持久化到 `<swarmDir>/outputs/<name>-<executionId>-a<n>.md`，路径包含 execution ID 与尝试序号，因此同名重新 add 或 wake 不会覆写先前结果。当整批 stdout 超过固定 8,000 字符上限时，会切换为有界紧凑索引；若紧凑索引仍超限，则写入 `<swarmDir>/outputs/batch-<id>.md`。
+- 使用 `wake --fresh` 或缺少会话 ID 时，派工器会恢复总目标、原任务单、近期协调者更新、`priorEvidence` 和当前消息，不回放原始日志和看板历史。`swarm.json` 的 `taskContext` 保存经过凭据过滤的任务单，近期更新按完整消息保留，合计最多 8,192 个 UTF-16 码元。上下文缺失或标记为不完整时，写入前先补全范围与验收要求。
+- 对照原始输出核实上次证据。JSON 摘要上限为 **2,048 个 UTF-16 码元**，尽可能附上尝试序号、状态、超时原因、`patchSha256` 和 `baseSha`。回执缺失或列表均为空时，改用差异统计和最近活动。
+- 摘要先为执行结果、审查结论、阻塞、失败、未执行项（必需项优先）、剩余风险和输出路径预留空间，再列出改动和通过项。长字段末尾可能有省略号。出现 `truncated: true` 时，`omitted` 记录每个列表整条省略的数量。
 
-Swarm 状态和留言板默认保存在 `~/.codex/swarms/` 和 `~/.dsh/swarms/`（或相应的自定义 home）。删除过期 swarm 目录前，请先落地或明确放弃工作并用 `kill` 清理；另行检查保存在其他位置的共享留言板。`outputs/` 会跨 `kill` 与 `prune` 保留，仅随显式删除 swarm 目录一并清理。输出文本中若引用了 worktree 内部路径，在 worktree 清理后这些引用可能失效。对常见凭证/密钥的 `REDACTED` 替换属于 best-effort 凭证脱敏，不保证移除所有任意敏感内容。
+**回执。** Swarm 分析与审查任务先给出发现和来源位置，最后附一个不超过 15 行的 YAML 代码块。以下示例中，审查已完成，结论是暂缓发布。
 
-面向外部可视化或桌面伴侣扩展（如 pixel agents / 状态面板），可只读监听本地原子更新的 worker 状态文件（`codex-worker-state.json` / `dsh-worker-state.json`）与 `swarms/<id>/swarm.json`。核心对齐的 swarm Worker 字段包括 `state`、`executionId`、`runAttempt`、`receiptOutcome`、`landEligible`、`outputPath`、`updatedAt` 和 `usage`（仅顶层字段对齐；`usage` 内部 token 细分字段保持各引擎原生格式，如 `cachedInputTokens` 与 `cacheReadTokens`/`steps`）；无需 webhook 或运行时耦合。
+```yaml
+status: PASS
+changed_files: []
+scope_compliance: PASS
+checks_passed: ["已审阅指定差异并复现所报缺陷"]
+checks_failed: []
+checks_not_run: ["optional: 界面检查"]
+blockers: []
+review_verdict: HOLD
+remaining_risks: ["消费端无法读取生产端的默认输出"]
+```
 
-更新检查：Workers Hub、Codex Worker 和 DSH Worker 面板（非阻塞后台检查）以及 `scripts/doctor.sh`（除非传入 `--no-update-check`）最多每 24 小时向 GitHub 查询一次是否有更新的 release 或 `main` 分支插件版本，并将结果与按版本记录的忽略状态缓存到 `~/.config/agy-workers/update-check.json`，离线时静默失败。对于本地 Git 检出且领先 upstream 的情况会自动跳过更新检查；也可通过 `AGY_WORKERS_NO_UPDATE_CHECK=1`、创建 `~/.config/agy-workers/no-update-check`，或在克隆仓库中运行 `git config agy-workers.updateCheck false` 来禁用。
+- 必需条件均验证通过才报 `PASS`，未完成或未验证报 `PARTIAL`，缺少前置条件报 `BLOCKED`。实际失败的检查写入 `checks_failed`。含 `checks_not_run: ["required: replay"]` 的 PASS 会被判为 PARTIAL，无法通过常规落地门禁。`optional:` 和旧版无前缀的未执行项不会自动阻止落地，仍需审阅。
+- 可选的 `review_verdict: SHIP | SHIP_WITH_NOTES | HOLD` 和 `remaining_risks` 说明是否建议发布。输出截短时，紧凑回执仍保留结论、风险摘要与未执行项，批量摘要优先展示 HOLD。新会话交接携带 `verdict` 和 `remainingRisks`，做决定前应查阅完整证据。
 
-## 验证
+**两套独立预算。** 协调者依据 Skill 和规则跟踪轮次，CLI 不强制计次。
+
+- Worker 可在一次执行内自行排障。同一未解决任务只有在出现新证据或改变方案时才可自主补派，最多一次。更换引擎或会话不会重置预算。
+- 每个目标默认最多审查两轮，跨任务、批次、Worker、引擎和会话累计。审查完成即计次，结论为 HOLD 也一样。阻塞性 P1 须列出违反的要求、触发条件、实际影响，以及复现用例或确定的代码路径。证据不足时标记 `UNVERIFIED` 并说明缺口。非阻塞 P2 可保留为备注。
+- R1 后只集中修复已确认的阻塞项及受影响路径和消费端中的同类缺陷，补充回归测试，重新跑通改过的接口。R2 后停止，汇报证据、剩余风险和待决事项。即使新发现 P0，也应阻止发布并等待决策，不自动追加轮次。
+
+</details>
+
+<details>
+<summary>安全机制、本地存储、外部只读监听与隐私</summary>
+
+**工作区与门禁。** 目前主要在 macOS 上测试。检出时可能触发 Git 钩子。每个 `share` worktree 都从 `HEAD` 开始，不含主工作区未提交的改动。快照使用临时 `GIT_INDEX_FILE`，保留用户暂存区。
+
+- 小改核对范围和证据，常规改动审查关键差异，高风险改动独立复验。默认落地门禁检查 Worker 的等待状态、回执、范围、检查项、阻塞及本次执行的快照。快照漂移、主工作区 HEAD 变化或本地改动冲突都会令应用停止。成功导出补丁不代表可以直接应用。
+- `swarm kill --swarm <id> (--name <worker> | --all) [--force]` 用于清理，指定单个 Worker 和全部 Worker 两种选项互斥。默认根据落地回执保护未落地工作。进程退出后，`--force` 可能放弃这项保护。进程仍在运行或无法确认是否退出时，即使强制也会拒绝清理。
+- 超时时尽力清理 POSIX 进程组，先发 `SIGTERM`，宽限 5 秒后再发 `SIGKILL`。派工器收到 `SIGINT` 或 `SIGTERM` 时会记录中断。SSH 命令还需在远端配置超时或监管。只读状态会标记 `interrupted (stale pid)`。只有确认派工进程和已记录的子进程均退出，wake 才能接管仍标为 `working` 的 Worker。
+
+**敏感信息与保留期限。** 发给服务商的请求、任务、看板、补丁、日志和 worktree 都可能含有私人信息。派工器尽力把常见凭据替换为 `REDACTED`，无法保证清除所有敏感内容。请勿在提示词和看板中放入密钥。
+
+- 单任务输出被截断时，完整文本保存在系统临时目录的 `codex-worker-logs/` 或 `dsh-worker-logs/` 下。不再需要时请清理日志。
+- Swarm 状态和看板默认位于对应引擎主目录下的 `~/.codex/swarms/` 和 `~/.dsh/swarms/`。可用 `CODEX_SWARM_ROOT` 或 `DSH_SWARM_ROOT` 指定其他根目录。每次完成后的输出写入 `<swarmDir>/outputs/<name>-<executionId>-a<n>.md`，防止唤醒或同名复用时覆盖。看板上可查 `Output:` 或 `Output-Error:`。整批标准输出上限为 8,000 个字符，超限时改用紧凑索引，索引仍过长则写入 `<swarmDir>/outputs/batch-<id>.md`。
+- `kill` 和 `prune` 均保留 `outputs/`，其中引用的 worktree 路径可能失效。显式删除旧 Swarm 目录及其输出前，先落地或明确放弃工作，再用 `kill` 清理。外部共享看板需另行检查。
+
+**外部只读监听。** 桌面伴侣或状态面板可监听原子更新的 `codex-worker-state.json`、`dsh-worker-state.json` 和 `swarms/<id>/swarm.json`，无需 webhook 或运行时耦合。两端对齐的 Swarm Worker 字段包括 `state`、`executionId`、`runAttempt`、`receiptOutcome`、`landEligible`、`outputPath`、`updatedAt` 和 `usage`。Token 明细保留各引擎的原生格式，如 `cachedInputTokens` 与 `cacheReadTokens`、`steps`。
+
+**更新检查。** 三个面板在后台向 GitHub 查询更新的发布版或 `main` 分支插件版本。诊断脚本也会检查，可传 `--no-update-check` 跳过。结果和按版本记录的忽略状态默认保存在 `~/.config/agy-workers/update-check.json`。成功结果缓存 24 小时，离线失败后静默等待一小时，本地检出领先上游时自动跳过。可设置 `AGY_WORKERS_NO_UPDATE_CHECK=1`、创建 `~/.config/agy-workers/no-update-check` 文件，或在克隆仓库中运行 `git config agy-workers.updateCheck false` 关闭检查。
+
+</details>
+
+<details>
+<summary>故障排查与常见问题</summary>
+
+- **找不到插件？** 检查软链接或副本，在 **Customizations → Installed** 中启用对应插件，运行 `bash scripts/doctor.sh`。手动创建软链接前先处理已存在的目标，并保留克隆目录。
+- **找不到引擎或登录失败？** 检查 CLI 登录、`CODEX_BIN` 或 `DSH_BIN` 和 DSH 认证优先级。遇到 HTTP 429 时先核实服务商配额，避免加大并发。
+- **落地或清理被拒绝？** 检查回执、worktree 差异、提交和主工作区冲突。已落地但清理失败时只重试清理。用 `swarm prune --dry-run` 预览。孤立 worktree、缺失或无效的 `baseSha` 记录，以及 `HEAD` 与 `baseSha` 不同的 worktree 都会保留。
+- **崩溃后等待锁超时？** 状态、看板及 `swarm-land.lock` 目录锁在释放时校验持有者令牌，不会因存续时间过长而被抢占。确认没有运行中的 `codex-dispatch.mjs` 或 `dsh-dispatch.mjs` 进程后，才可手动移除残留的 `.lock` 目录并重试。
+- **macOS 出现 exit 71 或 `status: blocked`？** 嵌套 Seatbelt 可能阻止 Codex 启动。检查回执后，换到能启动所需沙盒的终端重试，保持沙盒启用。
+- **1x 意味着免费吗？** 外部引擎有独立的用量和计费规则。基准数据也无法证明账号配额节省比例。
+
+如需手动创建软链接，在仓库根目录执行以下命令。
+
+```sh
+mkdir -p ~/.gemini/config/plugins
+ln -s "$(pwd -P)/plugins/codex-worker" ~/.gemini/config/plugins/codex-worker
+ln -s "$(pwd -P)/plugins/dsh-worker" ~/.gemini/config/plugins/dsh-worker
+ln -s "$(pwd -P)/plugins/workers-hub" ~/.gemini/config/plugins/workers-hub
+```
+
+</details>
+
+<details>
+<summary>完整本地验证命令</summary>
 
 ```sh
 git diff --check
@@ -189,8 +235,17 @@ node tests/scripts.verify.mjs
 node tests/hub.verify.mjs
 node tests/hub-ui.verify.mjs
 node tests/token-monitor.verify.mjs
+node tests/lock.verify.mjs
+node tests/prune.verify.mjs
+node tests/update-check.verify.mjs
+node tests/verification.verify.mjs
+node tests/verification-cases.verify.mjs
+node tests/verification-counterexamples.verify.mjs
+node tests/verification-demo.verify.mjs
 ```
 
-## 参与贡献 / 许可证
+</details>
 
-欢迎贡献和提交问题。提交改动前请运行上述验证命令。本项目使用 [MIT 许可证](LICENSE)。
+## 参与贡献与许可证
+
+欢迎[参与贡献](CONTRIBUTING.md)和提交问题。提交改动前请运行上述检查。本项目采用 [MIT 许可证](LICENSE)。
